@@ -43,6 +43,11 @@ function publicRow(c: Ctx, d: MDataset): DatasetRow {
   }
 }
 
+const sourceOf = (c: Ctx, d: MDataset) => {
+  const i = (db().integrations.get(c.org.id) ?? []).find((x) => x.id === d.ds.integrationId)
+  return { active: !!i && !i.disabled, allowlist: i?.relations ?? [] }
+}
+
 const labelOrder = (a: MDataset, b: MDataset) => a.ds.label.toLowerCase().localeCompare(b.ds.label.toLowerCase()) || a.ds.key.localeCompare(b.ds.key)
 
 export const mockDatasets: DatasetsApi = {
@@ -72,7 +77,7 @@ export const mockDatasets: DatasetsApi = {
     const hidden = [...new Set(v.hiddenRoles ?? [])]
     const now = nowIso()
     const d: MDataset = {
-      ds: { id: nextId('ds'), key: v.key, label: v.label, integrationId: integration.id, relation: v.relation, namedQuery: null, hiddenRoles: hidden, scopeColumn: null, rowRules: [], storedTimezone: 'UTC' },
+      ds: { id: nextId('ds'), key: v.key, label: v.label, integrationId: integration.id, relation: v.relation, namedQuery: null, hiddenRoles: hidden, storedTimezone: 'UTC' },
       fields: [], syncedAt: null, createdAt: now, updatedAt: now,
     }
     store(c).push(d)
@@ -84,7 +89,7 @@ export const mockDatasets: DatasetsApi = {
     if (no) return no
     const d = find(c, id)
     if (!d) return gone
-    const plan = planDatasetPatch(d.ds, d.fields, patch)
+    const plan = planDatasetPatch(d.ds, patch)
     if (!plan.ok) return invalid(plan.error)
     if (plan.changed.length === 0) return { ok: true, dataset: publicRow(c, d) }
     Object.assign(d.ds, structuredClone(plan.next))
@@ -106,7 +111,7 @@ export const mockDatasets: DatasetsApi = {
     if (no) return no
     const d = find(c, id)
     if (!d) return gone
-    const plan = planFieldPatches(d.ds, d.fields, patches)
+    const plan = planFieldPatches(d.fields, patches)
     if (!plan.ok) return invalid(plan.error)
     if (plan.changedRows.length === 0) return { ok: true, dataset: publicRow(c, d) }
     d.fields = plan.fields
@@ -139,13 +144,13 @@ export const mockDatasets: DatasetsApi = {
   },
   async catalogue(c) {
     if (!can(c, 'dashboards.view')) return gone
-    const datasets = [...store(c)].sort(labelOrder).flatMap((d) => catalogueOf(d.ds as StoredDataset, d.fields, who(c)) ?? [])
+    const datasets = [...store(c)].sort(labelOrder).flatMap((d) => catalogueOf(d.ds as StoredDataset, d.fields, who(c), sourceOf(c, d)) ?? [])
     return { ok: true, datasets: structuredClone(datasets) as CatalogueDataset[] }
   },
   async catalogueFor(c, id) {
     if (!can(c, 'dashboards.view')) return gone
     const d = find(c, id)
-    const dataset = d && catalogueOf(d.ds, d.fields, who(c))
+    const dataset = d && catalogueOf(d.ds, d.fields, who(c), sourceOf(c, d))
     return dataset ? { ok: true, dataset: structuredClone(dataset) } : gone
   },
 }

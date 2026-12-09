@@ -91,7 +91,7 @@ function seed(): AdminDB {
   const f = (column: string, label: string, type: StoredField['type'], position: number, aggregatable = false): StoredField =>
     ({ column, label, type, aggregatable, position, hiddenRoles: [], listed: true, sourceType: type, missing: false })
   const mockUnits: MDataset = {
-    ds: { id: 'ds-mock-units', key: 'mock_units', label: 'Units (mock)', integrationId: 'int-wr-1', relation: 'reporting.mock_units', namedQuery: null, hiddenRoles: [], scopeColumn: 'unit_group', rowRules: [], storedTimezone: 'UTC' },
+    ds: { id: 'ds-mock-units', key: 'mock_units', label: 'Units (mock)', integrationId: 'int-wr-1', relation: 'reporting.mock_units', namedQuery: null, hiddenRoles: [], storedTimezone: 'UTC' },
     fields: [
       f('event_time', 'Event time', 'date', 0), f('unit_group', 'Unit group', 'text', 1), f('country', 'Country', 'text', 2), f('status', 'Status', 'text', 3), f('unit_id', 'Unit', 'text', 4),
       f('trips', 'Trips', 'number', 5, true), f('distance_km', 'Distance (km)', 'number', 6, true), f('dwell_hours', 'Dwell time (hours)', 'number', 7, true),

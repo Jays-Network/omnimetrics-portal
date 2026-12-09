@@ -38,7 +38,7 @@ let w: World
 let b: { folder: string; dash: string; deletedBatch: string; integration: string; dsIntegration: string; dataset: string }
 let a: { folder: string; dash: string }
 let actors: org.OrgCtx[] // A admin, A builder, A viewer: each with the most access its role can hold
-let directorA: org.OrgCtx // the director standing in A: the only role that manages datasets
+let directorA: org.OrgCtx // the director standing in A (A's admin manages datasets too; the matrix covers both)
 
 async function seed() {
   const bCtx = await w.ctx(w.bAdmin, w.orgB.slug)
@@ -300,13 +300,16 @@ const matrix: Record<string, () => Promise<void>> = {
       expect(await settings.set(ctx, as(ctx), 'user', { dateFormat: 'DMY' })).toMatchObject({ ok: true })
     }
   },
-  // Datasets (stage 4b): only the director manages them, so A's three roles are refused whatever the id, and the director
-  // standing in A meets B's ids as ids that do not exist.
+  // Datasets (stage 4b-simplify): organisation admins and the director manage them; builders and viewers get not_found. A's admin
+  // and the director standing in A both meet B's ids as ids that do not exist (sameAsMissing needs a refusal for every actor,
+  // the admin included, and the same answer as a random id).
   'datasets.list': async () => {
-    for (const ctx of actors) expect(await datasets.list(ctx)).toMatchObject({ ok: false, code: 'not_found' })
-    const r = await datasets.list(directorA)
-    expect(r).toMatchObject({ ok: true, datasets: [] })
-    noForeign(r)
+    for (const ctx of actors.filter((c) => c.role !== 'admin')) expect(await datasets.list(ctx)).toMatchObject({ ok: false, code: 'not_found' })
+    for (const ctx of [actors[0]!, directorA]) {
+      const r = await datasets.list(ctx)
+      expect(r, ctx.role).toMatchObject({ ok: true, datasets: [] }) // A has none; B's dataset is not listed to A's admin
+      noForeign(r)
+    }
   },
   'datasets.get': async () => {
     await sameAsMissing((ctx, id) => datasets.get(ctx, id), b.dataset)

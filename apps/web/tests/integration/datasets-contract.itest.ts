@@ -40,6 +40,7 @@ datasetsContract(
       actor: w.aAdmin,
       directorActor: w.director,
       host: HOST,
+      setIntegrationDisabled: (id, disabled) => w.asOrg(w.orgA.id, (tx) => tx`UPDATE app_integrations SET status = ${disabled ? 'disabled' : 'active'} WHERE id = ${id} AND org_id = ${w.orgA.id}`).then(() => undefined),
       source: { set: (relation, columns) => void source.set(relation, columns) },
     }
   },

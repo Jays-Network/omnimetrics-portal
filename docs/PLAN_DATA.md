@@ -3,6 +3,8 @@
 Status: DRAFT for Jay, 2026-11-27. Design only. Nothing here is built, except stage 4b (built 2026-12-08, see below).
 
 > **REVISED 2026-12-08 (Jay's ruling for stage 4b, overrides this plan where they differ).** The platform is generic and `jaysnet_data` is just one external source. NOTHING in `lib/datasets/` or anywhere in the core names a column, table, folder, client or rule of Jay's data, and there is NO "pack" and NO code registry of base filters. The director picks tables and columns, labels them and sets rules per dataset as DATA (`scope_column`, `row_rules`, `stored_timezone`, migration 013). Superseded: **section 4 (all of it), the `base_filter_ref` row of section 1 and every use of base filter ids (`worldrisk.v1`, `adars.v1` and the like), the panel list of section 6.3 / stage 4e, the `adars_tracking` line of section 0, stage 4b's row in section 10, and open questions Q2, Q4 and Q5.** Each is marked below. How a rule becomes a WHERE clause is stage 4c's job (the compiler reads the rule data); stage 4b only stores and validates it. Named queries stay "not available yet".
+> **SUPERSEDED 2026-12-09 (Jay's rulings, stage 4b-simplify; DECISIONS T1 to T7).** There are NO dataset-level rules, NO scope column, NO base filters and NO locked filters, and no "admin-only unscoped dataset" rule. Filters and definitions are made PER DASHBOARD by the person building it. **The future executor (4c, 4d) applies ONLY the saved dashboard spec's own filters** (plus the always-on limits: catalogue columns, statement timeout, row limit). Organisation admins manage datasets in their own organisation, and the director in every one (`datasets.manage`). Roles, sub-accounts and permissions are a later stage. Wherever this file still says rules, scope, base filter or director-only below, read it as superseded.
+
 Sources: CLAUDE.md, `docs/CONTEXT.md` (R1 to R7), `docs/DECISIONS.md`, `docs/PLAN_BUILDER.md`, `docs/PLAN_PHASE2.md`, migrations 004, 007, 010, 011, and the current code.
 Grafana SQL: there is none under `docs/`. The eight dashboard exports are in `grafana-export/`; `docs/PLAN_PHASE2.md` describes the Tracking Sheets panels; the architecture brief section 9 maps SQL to API routes.
 
@@ -24,7 +26,7 @@ Words used here: **director** = platform admin. **Admin** = organisation admin. 
 
 ## 1. The dataset model
 
-A **dataset** is: one integration + EITHER an allowlisted relation (table or view) OR a named query + a field list + a base filter reference.
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** A **dataset** is: one integration + EITHER an allowlisted relation (table or view) OR a named query + a field list + a base filter reference.
 
 | Part | Stored in | Meaning |
 |---|---|---|
@@ -35,7 +37,7 @@ A **dataset** is: one integration + EITHER an allowlisted relation (table or vie
 | ~~`base_filter_ref`~~ | `app_datasets` | SUPERSEDED 2026-12-08: the column stays in the table (007) but is UNUSED by the application. Scoping and exclusions are data on the dataset: `scope_column`, `row_rules`, `stored_timezone` (013). A dataset with no `scope_column` is runnable by admins and the director only. |
 | `hidden_roles` | `app_datasets` | Roles that cannot see the dataset at all. |
 | Fields | `app_dataset_fields` | `column_name`, `label`, `type` (text, number, boolean, date, timestamp, json, **array, unsupported** since 013), `aggregatable`, `position`, `hidden_roles`, and since 013 `listed` (default false: every synced column arrives proposed and NOT listed), `source_type`, `missing`. A column that is not listed cannot be used; json and array columns can be listed for display only; unsupported ones cannot be listed. No default comes from a column name. |
-| `scope_column`, `row_rules`, `stored_timezone`, `synced_at` | `app_datasets` | 013. One text column that says which part of the data a person may see; up to 20 rules `{column, op: in/not_in, values (up to 200), ci}` that only name listed text columns; the zone the source writes its times in (IANA or UTC). Data only, no SQL. |
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** | `scope_column`, `row_rules`, `stored_timezone`, `synced_at` | `app_datasets` | 013. One text column that says which part of the data a person may see; up to 20 rules `{column, op: in/not_in, values (up to 200), ci}` that only name listed text columns; the zone the source writes its times in (IANA or UTC). Data only, no SQL. |
 
 Rules for fields:
 - A relation dataset's fields are columns of the relation. A named dataset's fields are the output columns of the query.
@@ -44,12 +46,12 @@ Rules for fields:
 - **Hidden means gone**: not in the catalogue sent to that role, and refused in every position (select, filter, group, measure, sort, variable options). The director is never hidden from.
 - "Sync fields" reads `information_schema.columns` for the relation and proposes rows. New columns arrive NOT listed. A listed column that disappears or changes type makes the dataset report "the source has changed" instead of running.
 
-Who may create or change datasets and fields in v1: **director only** (new capability `datasets.manage`). The relation and base filter together decide what a user can see, so this is a security setting. The database does not enforce it (010 grants `portal_app` full DML), so the app does, and a test covers every route.
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** Who may create or change datasets and fields in v1: **director only** (new capability `datasets.manage`). The relation and base filter together decide what a user can see, so this is a security setting. The database does not enforce it (010 grants `portal_app` full DML), so the app does, and a test covers every route.
 
 In terms of datasets:
 - **Panel** = chart type + one dataset key + the blocks (filters, group by, measure, sort, limit). Content and control panels have no dataset.
-- **Dashboard variable** = a named value. A dropdown variable reads the distinct values of one field of one dataset, with the base filter applied. A panel uses it as `$name` in a filter value.
-- **Filter** = (field of the panel's dataset, operator, value). It can only narrow what the base filter already allows. A control panel (folder, country, dates) is a filter the viewer sets at run time.
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** - **Dashboard variable** = a named value. A dropdown variable reads the distinct values of one field of one dataset, with the base filter applied. A panel uses it as `$name` in a filter value.
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** - **Filter** = (field of the panel's dataset, operator, value). It can only narrow what the base filter already allows. A control panel (folder, country, dates) is a filter the viewer sets at run time.
 
 Existing saved specs that use mock field names will fail with "unknown field". They are mock content; no migration of them.
 
@@ -88,7 +90,7 @@ Nothing else of the request reaches the text. Chart options and titles are not p
 | Row mode (no measure, tables) | the visible fields in `position` order |
 
 Definitions (these decide counts, so tests pin them):
-- Conditions are joined with AND. The base filter comes first and cannot be reached by a filter.
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** - Conditions are joined with AND. The base filter comes first and cannot be reached by a filter.
 - `contains` is a case-insensitive match; `%`, `_` and `\` in the value are escaped.
 - `neq` keeps empty (NULL) rows (`IS DISTINCT FROM`). `eq` and `in` never match them.
 - `between` includes both ends.
@@ -109,7 +111,7 @@ Definitions (these decide counts, so tests pin them):
 Truncation is always shown to the user. It is never silent, and no automatic "Other" bucket is invented.
 
 ### 2.5 The compiler refuses
-- no scope (empty folder list, unknown base filter), or a dataset with no base filter;
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** - no scope (empty folder list, unknown base filter), or a dataset with no base filter;
 - unknown or hidden field, wrong operator or function for the type, a second measure, more than two groups;
 - a blocks request on a named dataset (named datasets accept only their declared parameters and filters);
 - a time bucket on a non-time field, `hour` on a `date`;
@@ -133,7 +135,7 @@ For anything the compiler cannot express, including every Grafana-parity number.
 
 **Declaration.** Each file declares:
 - `id` and `version`;
-- the one source relation and the base filter it needs;
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** - the one source relation and the base filter it needs;
 - parameters: name, type (`date`, `text`, `text[]`, `integer`), required, default, allowed values;
 - output columns (these become the dataset's fields) and the result kind it feeds;
 - the SQL text with named placeholders (`:from`, `:countries`). A binder turns them into `$n`. An undeclared or unused parameter is an error.
@@ -363,12 +365,12 @@ Rules for shaping:
 | A6 | Cross-organisation: another org's dataset, integration, dashboard id | `OrgCtx`, RLS, composite FKs | extend the isolation matrix to every new route: 404 and zero bytes |
 | A7 | Cross-organisation or cross-role cache leak | key in section 5 | two orgs, two roles, two folder sets, same spec: no hit; membership or scope change takes effect at once |
 | A8 | Reading a hidden field by filter, sort, group, `min`/`max`, `count_distinct`, variable options or error difference | field removed before compiling | section 4.5 tests for every position |
-| A9 | Widening scope: folder in a filter, `neq` trick, variable "All" | base filter ANDed first; filters only narrow | `folder_name neq X` and "All" never return rows outside the set |
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** | A9 | Widening scope: folder in a filter, `neq` trick, variable "All" | base filter ANDed first; filters only narrow | `folder_name neq X` and "All" never return rows outside the set |
 | A10 | Viewer sends a hand-made spec or another dashboard's panel | viewers send ids only; grant check | route tests |
 | A11 | R2 confusion: a transporter counted as a client | section 4.3 | catalogue and fixture tests |
 | A12 | Integration repointed (allowlist or host edited) to read something else | allowlist and relation checked per run; pool keyed on `updated_at`; target guard | edit then run: refused or new pool |
 | A13 | Credential or host leaked through errors or logs | error vocabulary; codes only | force driver errors and scan responses and logs |
-| A14 | Admin creates a dataset with a weaker base filter | director only; `admin_only.v1` refused for others | route and role tests |
+**[SUPERSEDED 2026-12-09, DECISIONS T1]** | A14 | Admin creates a dataset with a weaker base filter | director only; `admin_only.v1` refused for others | route and role tests |
 | A15 | Terminal escape (section 7 list) | parser, read-only role, rollback | a rejection table with one row per case, plus a run proving writes fail even if the parser is bypassed |
 
 Not covered, and said plainly: the app is the only layer between organisation members and folders. The database role per organisation separates WorldRisk from ADARS, not one folder from another.
@@ -395,8 +397,8 @@ Each stage stops for Jay's "approved". Real data sits behind a new setting `PORT
 
 | Stage | Scope | Tests | Jay sees | NOT included | Rollback |
 |---|---|---|---|---|---|
-| **4b** Datasets and catalogue (REVISED 2026-12-08: generic datasets, row rules as data, `datasets.manage`, director screen; built) | datasets repository (mock and pg), `datasets.manage`, field sync, catalogue per role replaces mock fields, variable names its dataset | contract mock/pg, isolation matrix, hidden fields in catalogue | director screen listing datasets and fields; builder shows real field labels | any query of source data except column names | revert; delete dataset rows |
-| **4c** Compiler | `compile()`, base filters, panel `accepts`, shaping | A1 to A4, A8, A9, R1, scope; all pure | test output and a "show SQL" line for the director in development (text and parameter count, no run) | connections, UI data | revert; nothing runs it |
+| **4b** Datasets and catalogue (REVISED 2026-12-08: generic datasets, ~~row rules as data~~ (superseded 2026-12-09), `datasets.manage` (admins and director), datasets screen; built) | datasets repository (mock and pg), `datasets.manage`, field sync, catalogue per role replaces mock fields, variable names its dataset | contract mock/pg, isolation matrix, hidden fields in catalogue | director screen listing datasets and fields; builder shows real field labels | any query of source data except column names | revert; delete dataset rows |
+| **4c** Compiler | `compile()`, ~~base filters~~ (superseded 2026-12-09: only the dashboard spec's own filters), panel `accepts`, shaping | A1 to A4, A8, A9, R1, scope; all pure | test output and a "show SQL" line for the director in development (text and parameter count, no run) | connections, UI data | revert; nothing runs it |
 | **4d** Executor, first dataset | pools, limits, cache, errors; one generic WorldRisk dataset; admin and director only; `getReadonlyDb` removed | synthetic table in `portal_test`; A5 to A7, A10, A12, A13 | a table and a stat of real rows; timings for the 10 s limit | named queries, Grafana parity, ADARS, builders and viewers | `PORTAL_QUERIES` off |
 | **4e** ~~Tracking Sheets~~ SUPERSEDED 2026-12-08 (no ready-made panels in code) | named query mechanism; Grand Total, then Active Tracks, then Escorts, one at a time; Monthly, Dispatched, Daily, Weekly only after Q5 | section 3 steps, golden tests, parity table | the built panels on real data (the rest stay mock), with the parity table | Heatmap map, Audit, Devices, FQM, ADARS; Monthly, Dispatched, Daily, Weekly until Q5 is answered | disable one dataset, or flag off |
 | **4f** Non-admin scope | tracking-scope editing in pg, builders and viewers get data | scope and cache tests with real memberships | a test viewer sees only their folders | client logins (needs TOTP, CONTEXT Q3/Q6/Q7) | restrict executor to admins again |

@@ -67,7 +67,7 @@ echo "== 012 (token_version; after 010, as portal_test_owner)"
 as_owner -v app_role=portal_test_app -v platform_role=portal_test_platform -f db/migrations/012_session_version.sql.example
 echo "== 011 (as postgres)"
 as_postgres -d "$DB" -f db/migrations/011_seed_managed_sources.sql.example
-echo "== 013 (dataset rules, field listing; after 010 and 011, as portal_test_owner)"
+echo "== 013 (dataset field listing and stored time zone; after 010 and 011, as portal_test_owner)"
 as_owner -v app_role=portal_test_app -v platform_role=portal_test_platform -f db/migrations/013_dataset_rules.sql.example
 
 echo "== platform administrator for pnpm test:db (only postgres can set the flag; '!' is not a hash, so no login)"

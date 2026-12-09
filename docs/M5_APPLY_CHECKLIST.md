@@ -32,7 +32,7 @@ Each is one transaction. Run with `-v ON_ERROR_STOP=1` (do NOT use `-1`; the fil
 | 009 `audit_backfill` | `portal_owner` | audit columns, WorldRisk backfill |
 | 010 `rls_grants` | `portal_owner` | RLS + grants to `portal_app` and `portal_platform`, credential function (apply WITH the M5 app release) |
 | 011 `seed_managed_sources` | `postgres` (bypasses RLS; the file refuses anyone else) | global host `localhost:5432` + one managed `env:` integration per org (no credential) |
-| 013 `dataset_rules` | `portal_owner`, after 010 and 011 (its pre-conditions check 010's grants) | `app_datasets` gains `scope_column`, `row_rules` (JSONB array, at most 20), `stored_timezone`, `synced_at`; `app_dataset_fields` gains `listed` (new rows default to NOT listed), `source_type`, `missing`, and the type CHECK also allows `array` and `unsupported` (an unsupported column can never be listed). No grants issued (010's table-level grants already cover the columns). `base_filter_ref` stays and is UNUSED. |
+| 013 `dataset_rules` | `portal_owner`, after 010 and 011 (its pre-conditions check 010's grants) | `app_datasets` gains `stored_timezone` (default UTC) and `synced_at` (no scope column and no rules: Jay's ruling of 2026-12-09, filters are per dashboard); `app_dataset_fields` gains `listed` (new rows default to NOT listed), `source_type`, `missing`, and the type CHECK also allows `array` and `unsupported` (an unsupported column can never be listed). No grants issued (010's table-level grants already cover the columns). `base_filter_ref` stays and is UNUSED. |
 | 012 `session_version` | `portal_owner` | `app_users.token_version` + column UPDATE grant for `portal_app` (ending sessions; used only with `SESSION_VERSION=1`) |
 
 Apply order: the "Cut-over order" above. Rollback: 013 → 012 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 003b (004's rollback is independent too).
@@ -191,7 +191,7 @@ psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform 
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/011_seed_managed_sources.sql.example
 # 012 (portal_owner), after 010. Then the checks in section 2, and only then SESSION_VERSION=1 (section 9):
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.sql.example
-# 013 (portal_owner), after 010 and 011 (stage 4b: dataset rules and field listing; needed by the datasets screen). Its own checks are in its header:
+# 013 (portal_owner), after 010 and 011 (stage 4b: field listing and stored time zone; needed by the datasets screen). Its own checks are in its header:
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
 # 004 (postgres, in the EXTERNAL database: the only change to it). Copy, edit the timezone lines only if pre-flight 7 says so, then:
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d jaysnet_data -f db/migrations/004_portal_reader_roles.sql
@@ -362,7 +362,7 @@ Then run the behavioural smoke test again against the real roles' semantics in p
 
 This undoes single migrations inside `omnimetrics_portal`. To go back to the old database altogether, use the rollback in section 0A.
 
-**013 first** (it drops the new columns, so rules and listing choices are lost; restoring the old type CHECK fails while any `array` or `unsupported` field row exists: delete those rows first):
+**013 first** (it drops the new columns, so time zones and listing choices are lost; restoring the old type CHECK fails while any `array` or `unsupported` field row exists: delete those rows first):
 ```bash
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.down.sql.example
 ```
@@ -409,7 +409,7 @@ done
 ```
 011 (applied by the rebuild script) is the only way to create an `env:` row, and tests 535 to 538 (UPDATE and DELETE of an env: row touch 0 rows; other org cannot touch it) use it. Without it they print `SKIP`.
 New in this version, all as `portal_test_app`: 250 to 252 (INSERT, UPDATE, DELETE on `app_allowed_hosts` refused by privilege), 535 to 538 (env: row), 131 (no org-owned host rows without context; the global `localhost` row is readable by design); 412 now uses `RETURNING id` (a constant RETURNING does not trigger the SELECT policy).
-Tests 540 to 547 and 771 are the 012 checks (column, default, grants, a bump). Tests 550 to 561 and 772 are the 013 checks (columns and defaults, the 20-rule and identifier CHECKs, unsupported columns never listed, the composite foreign key, grants). Expected: one line each, `smoke_m5 (portal_test_app): N passed, 0 FAILED, 0 skipped` and `smoke_m5 (portal_test_platform): N passed, 0 FAILED, 0 skipped`; no line starting `FAIL` or `SKIP`. Any FAIL line names the test number, what was expected and what happened: stop, do not apply to the real databases, send the output back.
+Tests 540 to 547 and 771 are the 012 checks (column, default, grants, a bump). Tests 550 to 553, 556 to 561 and 772 are the 013 checks (columns and defaults, the time zone CHECK, unsupported columns never listed, the composite foreign key, grants; 554 and 555, the rules and scope CHECKs, were removed in stage 4b-simplify). Expected: one line each, `smoke_m5 (portal_test_app): N passed, 0 FAILED, 0 skipped` and `smoke_m5 (portal_test_platform): N passed, 0 FAILED, 0 skipped`; no line starting `FAIL` or `SKIP`. Any FAIL line names the test number, what was expected and what happened: stop, do not apply to the real databases, send the output back.
 
 ## 7. Open points (decide before the M5 release)
 

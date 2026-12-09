@@ -56,11 +56,11 @@ describe('pg datasets', () => {
       INSERT INTO app_datasets (org_id, integration_id, key, label, relation) VALUES (${w.orgB.id}, ${theirs.id}, 'planted', 'Planted', ${RELATION})`)).rejects.toMatchObject({ code: '42501' })
   })
 
-  it('hostile labels, relation names and rule values inserted directly are returned as plain text and break nothing', async () => {
+  it('hostile labels and relation names inserted directly are returned as plain text and break nothing', async () => {
     const i = await integration()
     const [row] = await w.asOrg(w.orgA.id, (tx) => tx<{ id: string }[]>`
-      INSERT INTO app_datasets (org_id, integration_id, key, label, relation, scope_column, row_rules)
-      VALUES (${w.orgA.id}, ${i.id}, 'hostile', ${HOSTILE.slice(0, 120)}, ${HOSTILE}, NULL, ${tx.json([{ column: HOSTILE, op: 'bogus', values: [HOSTILE, 5, null], ci: 'yes', extra: HOSTILE }])})
+      INSERT INTO app_datasets (org_id, integration_id, key, label, relation)
+      VALUES (${w.orgA.id}, ${i.id}, 'hostile', ${HOSTILE.slice(0, 120)}, ${HOSTILE})
       RETURNING id`)
     await w.asOrg(w.orgA.id, (tx) => tx`
       INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) VALUES (${w.orgA.id}, ${row!.id}, 'region', ${HOSTILE.slice(0, 120)}, 'text', true)`)
@@ -73,30 +73,32 @@ describe('pg datasets', () => {
     const read = vi.spyOn((await import('@/lib/datasets/introspect')).columnsDriver, 'read')
     expect(await datasets.syncFields(director, boss, row!.id)).toMatchObject({ ok: false, code: 'invalid' })
     expect(read).not.toHaveBeenCalled()
-    // the catalogue never shows a dataset with no scope column to a builder; for the director it holds the hostile label as text
+    // a dataset with no usable relation is never in the catalogue (builders get not_found); for the director it holds the hostile label as text
     expect(await datasets.catalogueFor(builder, row!.id)).toMatchObject({ ok: false, code: 'not_found' })
-    const cat = await datasets.catalogueFor(director, row!.id)
-    expect(cat).toMatchObject({ ok: true })
+    // its relation is on no allowlist, so the catalogue is closed to the director too ...
+    expect(await datasets.catalogueFor(director, row!.id)).toMatchObject({ ok: false, code: 'not_found' })
+    // ... but the manage screen (get / list) still returns it with the hostile text intact, so the director can fix it
+    expect(await datasets.get(director, row!.id)).toMatchObject({ ok: true, dataset: { label: HOSTILE.slice(0, 120), relation: HOSTILE } })
+    const listed = await datasets.list(director)
+    expect(listed).toMatchObject({ ok: true })
+    expect(JSON.stringify(listed)).toContain('DROP TABLE')
     // the table still exists and is intact
     expect(await w.asOrg(w.orgA.id, (tx) => tx`SELECT count(*)::int AS n FROM app_datasets WHERE id = ${row!.id}`)).toEqual([{ n: 1 }])
   })
 
-  it('the database itself refuses hostile column names, a relation of both kinds, bad roles, too many rules, and listing an unsupported column', async () => {
+  it('the database itself refuses hostile column names, a relation of both kinds, bad roles, a bad time zone, and listing an unsupported column', async () => {
     const i = await integration()
-    const insert = (over: { key?: string; relation?: string | null; named?: string | null; rules?: unknown; hidden?: string[]; scope?: string | null; zone?: string } = {}) => w.asOrg(w.orgA.id, (tx) => tx`
-      INSERT INTO app_datasets (org_id, integration_id, key, label, relation, named_query, row_rules, hidden_roles, scope_column, stored_timezone)
+    const insert = (over: { key?: string; relation?: string | null; named?: string | null; hidden?: string[]; zone?: string } = {}) => w.asOrg(w.orgA.id, (tx) => tx`
+      INSERT INTO app_datasets (org_id, integration_id, key, label, relation, named_query, hidden_roles, stored_timezone)
       VALUES (${w.orgA.id}, ${i.id}, ${over.key ?? 'k1'}, 'L', ${over.relation === undefined ? RELATION : over.relation}, ${over.named ?? null},
-              ${tx.json((over.rules ?? []) as never)}, ${tx.array(over.hidden ?? [], 1009)}, ${over.scope ?? null}, ${over.zone ?? 'UTC'})`)
-    // positive control: the same helper accepts a valid row (empty rules, no scope, UTC), so a broken helper cannot make every case refuse
+              ${tx.array(over.hidden ?? [], 1009)}, ${over.zone ?? 'UTC'})`)
+    // positive control: the same helper accepts a valid row (UTC), so a broken helper cannot make every case refuse
     await expect(insert({ key: 'control' })).resolves.toBeDefined()
     await expect(insert({ key: 'both', named: 'a.b' })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_source_check' })
     await expect(insert({ key: 'neither', relation: null })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_source_check' })
     await expect(insert({ key: 'roles', hidden: ['root'] })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_hidden_roles_check' })
-    await expect(insert({ key: 'rules', rules: Array.from({ length: 21 }, () => ({})) })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_row_rules_check' })
-    await expect(insert({ key: 'rulesobj', rules: { a: 1 } })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_row_rules_check' })
-    await expect(insert({ key: 'scope', scope: 'a"; DROP TABLE x; --' })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_scope_column_check' })
     await expect(insert({ key: 'zone', zone: '' })).rejects.toMatchObject({ code: '23514', constraint_name: 'app_datasets_timezone_check' })
-    await insert({ key: 'fine', rules: Array.from({ length: 20 }, () => ({})) })
+    await insert({ key: 'fine', zone: 'Africa/Johannesburg' })
     const [d] = await w.asOrg(w.orgA.id, (tx) => tx<{ id: string }[]>`SELECT id FROM app_datasets WHERE key = 'fine'`)
     const field = (column: string, type: string, listed: boolean) => w.asOrg(w.orgA.id, (tx) => tx`
       INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) VALUES (${w.orgA.id}, ${d!.id}, ${column}, 'L', ${type}, ${listed})`)
@@ -105,24 +107,6 @@ describe('pg datasets', () => {
     await expect(field('weird', 'money', false)).rejects.toMatchObject({ code: '23514', constraint_name: 'app_dataset_fields_type_check' })
     await field('blob', 'unsupported', false)
     await field('tags', 'array', true)
-  })
-
-  it('rules saved through the repository are stored as a real jsonb array and read back unchanged', async () => {
-    const i = await integration()
-    const [row] = await w.asOrg(w.orgA.id, (tx) => tx<{ id: string }[]>`
-      INSERT INTO app_datasets (org_id, integration_id, key, label, relation) VALUES (${w.orgA.id}, ${i.id}, 'rt', 'RT', ${RELATION}) RETURNING id`)
-    for (const c of ['region', 'code']) {
-      await w.asOrg(w.orgA.id, (tx) => tx`
-        INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) VALUES (${w.orgA.id}, ${row!.id}, ${c}, ${c}, 'text', true)`)
-    }
-    const rules = [{ column: 'code', op: 'not_in' as const, values: ['a', 'b'], ci: true }, { column: 'region', op: 'in' as const, values: ['x'], ci: false }]
-    const saved = await datasets.update(director, boss, row!.id, { rowRules: rules })
-    expect(saved).toMatchObject({ ok: true, dataset: { rowRules: rules } })
-    const got = await datasets.get(director, row!.id)
-    expect(got).toMatchObject({ ok: true, dataset: { rowRules: rules } })
-    const listed = await datasets.list(director)
-    expect(listed.ok && listed.datasets.find((d) => d.id === row!.id)?.rowRules).toEqual(rules)
-    expect(await w.asOrg(w.orgA.id, (tx) => tx`SELECT jsonb_typeof(row_rules) AS t, jsonb_array_length(row_rules)::int AS n FROM app_datasets WHERE id = ${row!.id}`)).toEqual([{ t: 'array', n: 2 }])
   })
 
   it('the roles keep exactly what the repository needs: portal_app reads and writes datasets; the platform role has nothing', async () => {
@@ -144,7 +128,7 @@ describe('pg datasets', () => {
     // connected as the app role against portal_test itself, reading the column list of one of the portal's own tables
     const cols = await readColumnsPostgres(target, { schema: 'public', name: 'app_datasets' })
     const byName = Object.fromEntries(cols.map((c) => [c.name, c.type]))
-    expect(byName).toMatchObject({ id: 'text', label: 'text', hidden_roles: 'array', row_rules: 'json', created_at: 'timestamp', scope_column: 'text' })
+    expect(byName).toMatchObject({ id: 'text', label: 'text', hidden_roles: 'array', created_at: 'timestamp', stored_timezone: 'text' })
     expect(await readColumnsPostgres(target, { schema: 'public', name: 'no_such_relation' })).toEqual([])
   })
 })

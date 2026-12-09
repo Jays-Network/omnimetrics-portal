@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const EVIL = '<img src=x onerror=alert(1)>'
 const field = (column: string, type: string, o: object = {}) => ({ column, label: column, type, aggregatable: false, position: 0, hiddenRoles: [], listed: false, sourceType: type, status: 'ok', ...o })
 const dataset = (o: object = {}) => ({
-  id: 'd1', key: 'units', label: EVIL, integrationId: 'i1', integrationName: 'Source', relation: 'reporting.units', namedQuery: null, hiddenRoles: [], scopeColumn: null, rowRules: [], storedTimezone: 'UTC',
+  id: 'd1', key: 'units', label: EVIL, integrationId: 'i1', integrationName: 'Source', relation: 'reporting.units', namedQuery: null, hiddenRoles: [], storedTimezone: 'UTC',
   sourceChanged: true, syncedAt: '2026-12-01T08:00:00Z', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T08:00:00Z',
   fields: [field('region', 'text', { listed: true, label: EVIL }), field('amount', 'number'), field('blob', 'unsupported'), field('moved', 'text', { listed: true, sourceType: 'number', status: 'changed' })], ...o,
 })
@@ -34,14 +34,14 @@ describe('Datasets screen', () => {
     await screen.findByRole('button', { name: /Open/ })
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getAllByText(EVIL).length).toBeGreaterThan(0)
-    expect(screen.getByText('Admins and the director only')).toBeTruthy() // no scope column
+    expect(screen.queryByText('Admins and the director only')).toBeNull() // no scope column any more
   })
-  it('opens the detail: fields, rules help, a changed type and its accept button; unsupported cannot be listed', async () => {
+  it('opens the detail: fields, time zone, a changed type and its accept button; unsupported cannot be listed', async () => {
     stub()
     const { baseElement } = view()
     fireEvent.click(await screen.findByRole('button', { name: /Open/ }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByRole('heading', { name: 'Rules' })).toBeTruthy()
+    expect(within(dialog).getByRole('heading', { name: 'Time zone' })).toBeTruthy()
     expect(within(dialog).getByRole('heading', { name: 'Fields' })).toBeTruthy()
     expect((within(dialog).getByLabelText('List blob') as HTMLInputElement).disabled).toBe(true)
     expect((within(dialog).getByLabelText('amount can be summed') as HTMLInputElement).disabled).toBe(true) // not listed

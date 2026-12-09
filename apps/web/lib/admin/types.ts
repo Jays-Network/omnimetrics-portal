@@ -29,6 +29,8 @@ export interface IntegrationRow {
   lastTest: { ok: boolean; at: string; message: string } | null
   /** Dashboards using this connection (mock number until datasets exist in M5). */
   usedBy: number
+  /** Mock only: a disabled connection (pg: status = 'disabled'). */
+  disabled?: boolean
 }
 
 export interface AllowedHost { id: string; host: string; portMin: number; portMax: number }

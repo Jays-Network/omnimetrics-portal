@@ -22,6 +22,7 @@ datasetsContract(
       actor: { id: 'c-admin', username: 'contract.admin' },
       directorActor: { id: 'u-director', username: 'director' },
       host: 'db.mock-wr.internal',
+      setIntegrationDisabled: async (id, disabled) => { for (const i of db().integrations.get('mock-org-worldrisk') ?? []) if (i.id === id) i.disabled = disabled },
       source: { set: (relation, columns) => void db().datasetSource.set(relation, columns) },
     }
   },

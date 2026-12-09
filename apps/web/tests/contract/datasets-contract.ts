@@ -3,7 +3,7 @@ import type { OrgAccess } from '@omnimetrics/types'
 import { CONNECTION_FAILURE } from '@/lib/admin/integration-messages'
 import type { IntegrationInput } from '@/lib/admin/types'
 import {
-  BAD_COLUMN, BAD_RULES, BAD_ZONE, CANNOT_LIST_MISSING, CANNOT_LIST_UNSUPPORTED, KEY_TAKEN, NAMED_QUERY_UNAVAILABLE, NOT_AGGREGATABLE, RELATION_NOT_ALLOWED, SYNC_READ_FAILED, UNKNOWN_COLUMN, USED_BY_RULE,
+  BAD_INPUT, BAD_ZONE, CANNOT_LIST_MISSING, CANNOT_LIST_UNSUPPORTED, KEY_TAKEN, NAMED_QUERY_UNAVAILABLE, NOT_AGGREGATABLE, RELATION_NOT_ALLOWED, SYNC_READ_FAILED, UNKNOWN_COLUMN,
   type DatasetRow, type SourceColumn,
 } from '@/lib/datasets/model'
 import type { Portal } from '@/lib/portal'
@@ -13,7 +13,7 @@ import type { Portal } from '@/lib/portal'
 
 export interface DatasetsWorld {
   portal: Portal
-  /** Organisation A: the director (holds datasets.manage), an org admin who does not, a builder and a viewer. */
+  /** Organisation A: the director and an org admin (both hold datasets.manage), a builder and a viewer (neither does). */
   director: OrgAccess
   orgAdmin: OrgAccess
   builder: OrgAccess
@@ -24,6 +24,8 @@ export interface DatasetsWorld {
   actor: { id: string; username: string }
   directorActor: { id: string; username: string }
   host: string
+  /** Sets the connection's status directly (nothing in the portal disables a connection yet). */
+  setIntegrationDisabled(integrationId: string, disabled: boolean): Promise<void>
   /** What the "source" reports for a relation, written as `schema.name`. */
   source: { set(relation: string, columns: SourceColumn[]): void }
 }
@@ -42,7 +44,6 @@ export const COLUMNS: SourceColumn[] = [
 ]
 const PASSWORD = 'datasets-SENTINEL-password-77cd'
 const HOSTILE_LABEL = '<img src=x onerror=alert(1)> \'; DROP TABLE app_datasets; --'
-const HOSTILE_VALUES = ["'; DROP TABLE app_datasets; --", '<script>alert(1)</script>', '__proto__', '${process.env.HOME}', '  padded  ']
 
 export function datasetsContract(label: string, setup: () => Promise<DatasetsWorld>, teardown: () => Promise<void>): void {
   describe(`datasets contract (${label})`, () => {
@@ -78,10 +79,10 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       return a.entries.filter((e) => e.targetType === 'dataset' && e.targetId === id)
     }
 
-    it('only the director manages datasets: everyone else gets not_found from every manage function', async () => {
+    it('builders and viewers get not_found from every manage function', async () => {
       const ds = await synced()
       const i = await integration({ name: 'Another' })
-      for (const ctx of [w.builder, w.viewer, w.orgAdmin]) {
+      for (const ctx of [w.builder, w.viewer]) {
         const results = [
           await p().list(ctx), await p().get(ctx, ds.id), await p().create(ctx, w.actor, { key: 'nope', label: 'Nope', integrationId: i.id, relation: RELATION }),
           await p().update(ctx, w.actor, ds.id, { label: 'Hacked' }), await p().remove(ctx, w.actor, ds.id), await p().updateFields(ctx, w.actor, ds.id, [{ column: 'region', listed: true }]),
@@ -93,12 +94,29 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       expect(must(await p().list(w.director)).datasets).toHaveLength(1)
     })
 
+    it('an organisation admin creates, lists, updates fields, syncs and deletes datasets in their own organisation', async () => {
+      const i = await integration()
+      w.source.set(RELATION, COLUMNS)
+      const made = must(await p().create(w.orgAdmin, w.actor, { key: 'admin_units', label: 'Admin units', integrationId: i.id, relation: RELATION })).dataset
+      expect(must(await p().list(w.orgAdmin)).datasets.map((d) => d.key)).toEqual(['admin_units'])
+      expect(must(await p().get(w.orgAdmin, made.id)).dataset.id).toBe(made.id)
+      const synced1 = must(await p().syncFields(w.orgAdmin, w.actor, made.id)) // the injected connector reports the columns
+      expect(synced1.summary).toMatchObject({ added: 7 })
+      const edited = must(await p().updateFields(w.orgAdmin, w.actor, made.id, [{ column: 'amount', listed: true, aggregatable: true, label: 'Amount' }])).dataset
+      expect(field(edited, 'amount')).toMatchObject({ listed: true, aggregatable: true, label: 'Amount' })
+      expect(must(await p().update(w.orgAdmin, w.actor, made.id, { label: 'Renamed', storedTimezone: 'Europe/London' })).dataset).toMatchObject({ label: 'Renamed', storedTimezone: 'Europe/London' })
+      expect(await p().remove(w.orgAdmin, w.actor, made.id)).toEqual({ ok: true })
+      expect(must(await p().list(w.orgAdmin)).datasets).toEqual([])
+      // and the director can manage the same organisation's datasets
+      expect(must(await p().list(w.director)).datasets).toEqual([])
+    })
+
     it('creates from an allowlisted relation, with nothing listed and the defaults of a new dataset', async () => {
       const i = await integration()
       const made = must(await p().create(w.director, w.directorActor, { key: 'units', label: 'Units', integrationId: i.id, relation: RELATION, hiddenRoles: ['viewer'] })).dataset
       expect(made).toMatchObject({
         key: 'units', label: 'Units', integrationId: i.id, integrationName: 'Datasets source', relation: RELATION, namedQuery: null, hiddenRoles: ['viewer'],
-        scopeColumn: null, rowRules: [], storedTimezone: 'UTC', sourceChanged: false, syncedAt: null, fields: [],
+        storedTimezone: 'UTC', sourceChanged: false, syncedAt: null, fields: [],
       })
       expect(must(await p().get(w.director, made.id)).dataset).toEqual(made)
     })
@@ -209,76 +227,33 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       expect(field(ds, 'amount')).toMatchObject({ listed: false, aggregatable: false })
     })
 
-    it('rules are validated on save: only LISTED TEXT columns of this dataset, in the numbers allowed; one generic error', async () => {
-      const ds = await list(await synced(), ['region', 'code', 'amount', 'payload', 'tags'])
-      const ok = must(await p().update(w.director, w.directorActor, ds.id, {
-        scopeColumn: 'region', storedTimezone: 'Africa/Johannesburg',
-        rowRules: [{ column: 'code', op: 'not_in', values: [' a ', 'b'], ci: true }, { column: 'region', op: 'in', values: ['x'], ci: false }],
-      })).dataset
-      expect(ok).toMatchObject({ scopeColumn: 'region', storedTimezone: 'Africa/Johannesburg', rowRules: [{ column: 'code', op: 'not_in', values: ['a', 'b'], ci: true }, { column: 'region', op: 'in', values: ['x'], ci: false }] })
+    it('the stored time zone is validated on save: an IANA name or UTC, nothing else; and rules or scope are no longer accepted', async () => {
+      const ds = await synced()
+      expect(must(await p().update(w.director, w.directorActor, ds.id, { storedTimezone: 'Africa/Johannesburg' })).dataset.storedTimezone).toBe('Africa/Johannesburg')
       const before = await get(ds.id)
       const bad = async (patch: object, error: string) => {
         expect(await p().update(w.director, w.directorActor, ds.id, patch as never), JSON.stringify(patch).slice(0, 80)).toMatchObject({ ok: false, code: 'invalid', error })
         expect(await get(ds.id)).toEqual(before)
       }
-      const rule = (column: string) => ({ column, op: 'in' as const, values: ['v'], ci: false })
-      // unknown, unlisted, number, json, array, unsupported, hostile names: all the same answer
-      for (const column of ['nope', 'seen_on', 'amount', 'payload', 'tags', 'blob', '__proto__', 'a"; DROP TABLE x; --', '']) {
-        await bad({ rowRules: [rule(column)] }, column === '' || column.includes('"') ? BAD_RULES : BAD_COLUMN)
-        if (column !== '' && !column.includes('"')) await bad({ scopeColumn: column }, BAD_COLUMN)
-      }
-      await bad({ scopeColumn: 'a"b' }, BAD_COLUMN)
-      await bad({ rowRules: Array.from({ length: 21 }, () => rule('code')) }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), values: Array.from({ length: 201 }, (_, i) => `v${i}`) }] }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), values: [] }] }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), values: ['   '] }] }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), values: ['x'.repeat(201)] }] }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), op: 'equals' }] }, BAD_RULES)
-      await bad({ rowRules: [{ ...rule('code'), sql: 'true' }] }, BAD_RULES) // no SQL text, or any other key, is accepted
-      await bad({ rowRules: [{ ...rule('code'), ci: 'yes' }] }, BAD_RULES)
       await bad({ storedTimezone: 'Mars/Olympus' }, BAD_ZONE)
       await bad({ storedTimezone: 'utc' }, BAD_ZONE)
       await bad({ storedTimezone: '' }, BAD_ZONE)
       await bad({ storedTimezone: 'x'.repeat(65) }, BAD_ZONE)
-      // the limits themselves are fine
-      const edge = must(await p().update(w.director, w.directorActor, ds.id, {
-        rowRules: Array.from({ length: 20 }, () => ({ ...rule('code'), values: Array.from({ length: 200 }, (_, i) => `v${i}`.padEnd(200, 'x')) })), storedTimezone: 'UTC', scopeColumn: null,
-      })).dataset
-      expect(edge.rowRules).toHaveLength(20)
-      expect(edge.scopeColumn).toBeNull()
+      await bad({ scopeColumn: 'region' }, BAD_INPUT)
+      await bad({ rowRules: [] }, BAD_INPUT)
+      await bad({ label: '   ' }, BAD_INPUT)
+      expect(must(await p().update(w.director, w.directorActor, ds.id, { storedTimezone: 'UTC' })).dataset.storedTimezone).toBe('UTC')
     })
 
-    it('rules and values are only ever data: hostile text is stored and returned as it was written', async () => {
+    it('labels are only ever data: hostile text is stored and returned as it was written', async () => {
       const ds = await list(await synced({ label: HOSTILE_LABEL }), ['region'])
       expect(ds.label).toBe(HOSTILE_LABEL)
-      const set = must(await p().update(w.director, w.directorActor, ds.id, { rowRules: [{ column: 'region', op: 'not_in', values: HOSTILE_VALUES, ci: false }] })).dataset
-      expect(set.rowRules[0]!.values).toEqual(HOSTILE_VALUES.map((v) => v.trim()))
-      expect(await get(ds.id)).toEqual(set)
-      expect(must(await p().list(w.director)).datasets).toEqual([set])
-      // the one list stays intact afterwards (nothing was executed)
-      expect(must(await p().list(w.director)).datasets).toHaveLength(1)
+      expect(await get(ds.id)).toEqual(ds)
+      expect(must(await p().list(w.director)).datasets).toEqual([ds])
       // a hostile label also on a field
       const named = must(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'region', label: HOSTILE_LABEL.slice(0, 120) }])).dataset
       expect(field(named, 'region').label).toBe(HOSTILE_LABEL.slice(0, 120))
-    })
-
-    it('only a listed text column can be unlisted when no rule uses it; a rule column cannot be unlisted or become a non-text type', async () => {
-      let ds = await list(await synced(), ['region', 'code'])
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { scopeColumn: 'region', rowRules: [{ column: 'code', op: 'in', values: ['a'], ci: false }] })).dataset
-      expect(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'region', listed: false }])).toMatchObject({ ok: false, error: USED_BY_RULE })
-      expect(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'code', listed: false }])).toMatchObject({ ok: false, error: USED_BY_RULE })
-      // the source changes the type of the rule's column: it is "source changed" and cannot be accepted while a rule uses it
-      w.source.set(RELATION, COLUMNS.map((c) => (c.name === 'code' ? { name: 'code', type: 'number' as const } : c)))
-      ds = must(await p().syncFields(w.director, w.directorActor, ds.id)).dataset
-      expect(ds.sourceChanged).toBe(true)
-      expect(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'code', listed: true }])).toMatchObject({ ok: false, error: USED_BY_RULE })
-      // while the source is changed, new rules cannot name the changed column, but a rename still works
-      expect(await p().update(w.director, w.directorActor, ds.id, { rowRules: [{ column: 'code', op: 'in', values: ['b'], ci: false }] })).toMatchObject({ ok: false, error: BAD_COLUMN })
-      expect(await p().update(w.director, w.directorActor, ds.id, { label: 'Renamed' })).toMatchObject({ ok: true, dataset: { label: 'Renamed' } })
-      // clear the rule, then it can be accepted
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { rowRules: [] })).dataset
-      ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'code', listed: true }])).dataset
-      expect(field(ds, 'code')).toMatchObject({ type: 'number', status: 'ok' })
+      expect(must(await p().list(w.director)).datasets).toHaveLength(1) // nothing was executed
     })
 
     it('the catalogue holds only listed, visible, usable fields of the caller’s role; hidden means gone', async () => {
@@ -286,7 +261,6 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [
         { column: 'amount', aggregatable: true, label: 'Amount' }, { column: 'code', hiddenRoles: ['viewer'] }, { column: 'seen_on', hiddenRoles: ['builder', 'viewer'] }, { column: 'region', label: 'Region' },
       ])).dataset
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { scopeColumn: 'region' })).dataset
       const ids = async (ctx: OrgAccess) => { const c = must(await p().catalogueFor(ctx, ds.id)); return c.dataset.fields.map((f) => f.id).sort() }
       expect(await ids(w.director)).toEqual(['amount', 'code', 'region', 'seen_on']) // json and array never appear, for anyone
       expect(await ids(w.orgAdmin)).toEqual(['amount', 'code', 'region', 'seen_on'])
@@ -299,17 +273,15 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       expect(all[0]!.fields.map((f) => f.id).sort()).toEqual(['amount', 'region'])
     })
 
-    it('a dataset hidden from a role, or without a scope column, is gone for builders and viewers exactly like one that does not exist', async () => {
+    it('a dataset hidden from a role is gone for it exactly like one that does not exist; otherwise every role sees it', async () => {
       let ds = await list(await synced(), ['region', 'amount'])
       const missing = async (ctx: OrgAccess) => JSON.stringify(await p().catalogueFor(ctx, '00000000-0000-4000-8000-000000000000'))
-      // no scope column: admins and the director only
-      expect(must(await p().catalogueFor(w.orgAdmin, ds.id)).dataset.fields).toHaveLength(2)
-      expect(must(await p().catalogueFor(w.director, ds.id)).dataset.fields).toHaveLength(2)
-      for (const ctx of [w.builder, w.viewer]) {
-        expect(JSON.stringify(await p().catalogueFor(ctx, ds.id))).toBe(await missing(ctx))
-        expect(must(await p().catalogue(ctx)).datasets).toEqual([])
+      // nothing hidden: every role sees it (there is no scope column or rule to withhold it)
+      for (const ctx of [w.orgAdmin, w.director, w.builder, w.viewer]) {
+        expect(must(await p().catalogueFor(ctx, ds.id)).dataset.fields, ctx.role).toHaveLength(2)
+        expect(must(await p().catalogue(ctx)).datasets.map((d) => d.key)).toEqual(['units'])
       }
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { scopeColumn: 'region', hiddenRoles: ['viewer', 'admin'] })).dataset
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['viewer', 'admin'] })).dataset
       expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.key).toBe('units')
       for (const ctx of [w.viewer, w.orgAdmin]) {
         expect(JSON.stringify(await p().catalogueFor(ctx, ds.id)), ctx.role).toBe(await missing(ctx))
@@ -323,23 +295,24 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
 
     it('fields that are missing or changed at the source leave the catalogue until fixed', async () => {
       let ds = await list(await synced(), ['region', 'code', 'amount'])
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { scopeColumn: 'region' })).dataset
       w.source.set(RELATION, [{ name: 'region', type: 'text' }, { name: 'amount', type: 'text' }])
       ds = must(await p().syncFields(w.director, w.directorActor, ds.id)).dataset
       expect(ds.sourceChanged).toBe(true)
       expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.fields.map((f) => f.id)).toEqual(['region'])
     })
 
-    it('another organisation’s dataset is not found, for its director too', async () => {
+    it('another organisation’s dataset is not found, for its admin and its director too', async () => {
       const ds = await list(await synced(), ['region'])
       const d = p()
-      const results = [
-        await d.get(w.otherDirector, ds.id), await d.update(w.otherDirector, w.directorActor, ds.id, { label: 'Taken' }), await d.remove(w.otherDirector, w.directorActor, ds.id),
-        await d.updateFields(w.otherDirector, w.directorActor, ds.id, [{ column: 'region', listed: false }]), await d.syncFields(w.otherDirector, w.directorActor, ds.id), await d.catalogueFor(w.otherDirector, ds.id),
-      ]
-      for (const r of results) expect(r).toMatchObject({ ok: false, code: 'not_found' })
-      expect(must(await d.list(w.otherDirector)).datasets).toEqual([])
-      expect(must(await d.catalogue(w.otherDirector)).datasets).toEqual([])
+      for (const [other, actor] of [[w.otherDirector, w.directorActor], [w.otherAdmin, w.actor]] as const) {
+        const results = [
+          await d.get(other, ds.id), await d.update(other, actor, ds.id, { label: 'Taken' }), await d.remove(other, actor, ds.id),
+          await d.updateFields(other, actor, ds.id, [{ column: 'region', listed: false }]), await d.syncFields(other, actor, ds.id), await d.catalogueFor(other, ds.id),
+        ]
+        for (const r of results) expect(r, other.role).toMatchObject({ ok: false, code: 'not_found' })
+        expect(must(await d.list(other)).datasets).toEqual([])
+        expect(must(await d.catalogue(other)).datasets).toEqual([])
+      }
       expect(await get(ds.id)).toMatchObject({ label: 'Units' })
       expect(field(await get(ds.id), 'region').listed).toBe(true)
     })
@@ -372,9 +345,9 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       expect(last).toMatchObject({ ok: false, code: 'rate_limited', error: expect.stringMatching(/Try again in/) })
     })
 
-    it('deletes, taking its fields along; the audit names changed fields only, never rule values or labels', async () => {
+    it('deletes, taking its fields along; the audit names changed fields only, never labels', async () => {
       let ds = await list(await synced({ label: HOSTILE_LABEL }), ['region'])
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { scopeColumn: 'region', rowRules: [{ column: 'region', op: 'not_in', values: ['SENTINEL-rule-value-1f2e'], ci: false }], storedTimezone: 'Africa/Johannesburg' })).dataset
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { storedTimezone: 'Africa/Johannesburg' })).dataset
       await p().update(w.director, w.directorActor, ds.id, { label: 'Secret label SENTINEL-77' })
       await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'region', label: 'Secret field label SENTINEL-88' }])
       expect(await p().remove(w.director, w.directorActor, ds.id)).toEqual({ ok: true })
@@ -383,12 +356,41 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       const entries = await auditOf(ds.id)
       expect(entries.map((e) => e.action).sort()).toEqual(['dataset.create', 'dataset.delete', 'dataset.fields', 'dataset.fields', 'dataset.sync', 'dataset.update', 'dataset.update'].sort())
       const text = JSON.stringify(entries)
-      for (const secret of ['SENTINEL-rule-value-1f2e', 'SENTINEL-77', 'SENTINEL-88', 'DROP TABLE', 'onerror']) expect(text, secret).not.toContain(secret)
+      for (const secret of ['SENTINEL-77', 'SENTINEL-88', 'DROP TABLE', 'onerror']) expect(text, secret).not.toContain(secret)
       const updates = entries.filter((e) => e.action === 'dataset.update').map((e) => JSON.parse(e.detail).fields as string[])
-      expect(updates).toEqual(expect.arrayContaining([['scopeColumn', 'rowRules', 'storedTimezone'], ['label']]))
+      expect(updates).toEqual(expect.arrayContaining([['storedTimezone'], ['label']]))
       // it can be created again under the same key
       const i = await integration({ name: 'Second source' })
       expect(await p().create(w.director, w.directorActor, { key: 'units', label: 'Units', integrationId: i.id, relation: RELATION })).toMatchObject({ ok: true })
+    })
+
+    it('a dataset leaves the catalogue when its relation is dropped from the allowlist or its connection is disabled, and returns when restored; admins still manage it', async () => {
+      const ds = await list(await synced(), ['region'])
+      const i = must(await w.portal.integrations.list(w.orgAdmin)).rows.find((r) => r.id === ds.integrationId)!
+      const present = async (ctx: OrgAccess) => {
+        const all = must(await p().catalogue(ctx)).datasets.some((d) => d.id === ds.id)
+        const one = await p().catalogueFor(ctx, ds.id)
+        expect(one.ok, ctx.role).toBe(all)
+        if (!one.ok) expect(one).toMatchObject({ code: 'not_found' })
+        return all
+      }
+      const everyone = [w.director, w.orgAdmin, w.builder, w.viewer]
+      const managed = async () => expect(must(await p().list(w.orgAdmin)).datasets.map((d) => d.id)).toContain(ds.id)
+      for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(true)
+      const save = (relations: string[]) => w.portal.integrations.save(w.orgAdmin, w.actor, { ...integrationInput({ relations }), id: i.id, username: undefined, credentials: undefined })
+      // relation removed from the allowlist
+      must(await save([SECOND]))
+      for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(false)
+      await managed()
+      expect(must(await p().get(w.orgAdmin, ds.id)).dataset.id).toBe(ds.id)
+      must(await save([RELATION, SECOND]))
+      for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(true)
+      // connection disabled
+      await w.setIntegrationDisabled(i.id, true)
+      for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(false)
+      await managed()
+      await w.setIntegrationDisabled(i.id, false)
+      for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(true)
     })
 
     it('deleting the connection takes its datasets away', async () => {

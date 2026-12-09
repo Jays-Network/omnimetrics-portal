@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { BAD, badRequest, guardOrg, jsonBody, reply } from '@/lib/portal/route'
 import { DatasetCreateSchema, DatasetPatchSchema, FieldPatchesSchema, type IntegrationOption } from '@/lib/datasets/model'
 
-// Datasets: the director only (`datasets.manage`; 404 for everyone else, existence not confirmed). The bodies are
-// validated here and again by the repository. Nothing in a body is SQL; rules are plain data.
+// Datasets: organisation admins and the director (`datasets.manage`; 404 for everyone else, existence not confirmed). The bodies are
+// validated here and again by the repository. Nothing in a body is SQL.
 type Ctx = { params: Promise<{ orgSlug: string }> }
 const id = z.string().min(1).max(40)
 const Body = z.discriminatedUnion('op', [

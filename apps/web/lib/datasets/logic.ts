@@ -1,7 +1,7 @@
 import {
-  BAD_COLUMN, BAD_INPUT, BAD_RULES, BAD_ZONE, CANNOT_LIST_MISSING, CANNOT_LIST_UNSUPPORTED, COLUMN_RE, DatasetPatchSchema, FieldPatchesSchema, NOT_AGGREGATABLE, UNKNOWN_COLUMN, USED_BY_RULE,
+  BAD_INPUT, BAD_ZONE, CANNOT_LIST_MISSING, CANNOT_LIST_UNSUPPORTED, COLUMN_RE, DatasetPatchSchema, FieldPatchesSchema, NOT_AGGREGATABLE, UNKNOWN_COLUMN,
   isUsableType, isValidTimeZone,
-  type CatalogueDataset, type CatalogueField, type DatasetPatch, type FieldPatch, type FieldRow, type FieldStatus, type FieldType, type RoleId, type RowRule, type SourceColumn, type SyncSummary,
+  type CatalogueDataset, type CatalogueField, type DatasetPatch, type FieldPatch, type FieldRow, type FieldStatus, type FieldType, type RoleId, type SourceColumn, type SyncSummary,
 } from './model'
 
 // The pure rules of datasets, used by the mock AND by the pg repository, so both answer the same way.
@@ -28,8 +28,6 @@ export interface StoredDataset {
   relation: string | null
   namedQuery: string | null
   hiddenRoles: RoleId[]
-  scopeColumn: string | null
-  rowRules: RowRule[]
   storedTimezone: string
 }
 
@@ -47,51 +45,29 @@ export const sortFields = <T extends { position: number; column: string }>(field
 /** "Source changed": a LISTED column that is gone from the source, or has another type there. */
 export const isSourceChanged = (fields: readonly StoredField[]): boolean => fields.some((f) => f.listed && fieldStatus(f) !== 'ok')
 
-// ------------------------------------------------------------------ rules
-/** Columns a scope column or a rule may name: listed, still as the director accepted them, and text (v1). */
-export function ruleColumns(fields: readonly StoredField[]): Set<string> {
-  return new Set(fields.filter((f) => f.listed && fieldStatus(f) === 'ok' && f.type === 'text').map((f) => f.column))
-}
-
-/** One generic error for every wrong column (unknown, unlisted, json, array, number, changed): it confirms nothing. */
-export function checkRules(scopeColumn: string | null, rowRules: readonly RowRule[], fields: readonly StoredField[]): string | null {
-  const ok = ruleColumns(fields)
-  if (scopeColumn !== null && !ok.has(scopeColumn)) return BAD_COLUMN
-  for (const r of rowRules) if (!ok.has(r.column)) return BAD_COLUMN
-  return null
-}
-
 const firstPath = (issues: { path: (string | number)[] }[]) => String(issues[0]?.path[0] ?? '')
 
 export interface DatasetChange {
-  next: { label: string; hiddenRoles: RoleId[]; scopeColumn: string | null; rowRules: RowRule[]; storedTimezone: string }
+  next: { label: string; hiddenRoles: RoleId[]; storedTimezone: string }
   /** Names of the fields that changed. Never values. */
   changed: string[]
 }
 
 /** Validates a dataset patch against the dataset and its fields and returns the new values. */
-export function planDatasetPatch(ds: StoredDataset, fields: readonly StoredField[], input: unknown): Plan<DatasetChange> {
+export function planDatasetPatch(ds: StoredDataset, input: unknown): Plan<DatasetChange> {
   const parsed = DatasetPatchSchema.safeParse(input)
   if (!parsed.success) {
     const where = firstPath(parsed.error.issues)
-    return { ok: false, error: where === 'rowRules' ? BAD_RULES : where === 'storedTimezone' ? BAD_ZONE : where === 'scopeColumn' ? BAD_COLUMN : BAD_INPUT }
+    return { ok: false, error: where === 'storedTimezone' ? BAD_ZONE : BAD_INPUT }
   }
   const p: DatasetPatch = parsed.data
   const next = {
     label: p.label ?? ds.label,
     hiddenRoles: p.hiddenRoles ? [...new Set(p.hiddenRoles)] : ds.hiddenRoles,
-    scopeColumn: p.scopeColumn !== undefined ? p.scopeColumn : ds.scopeColumn,
-    rowRules: p.rowRules ?? ds.rowRules,
     storedTimezone: p.storedTimezone ?? ds.storedTimezone,
   }
   if (p.storedTimezone !== undefined && !isValidTimeZone(p.storedTimezone)) return { ok: false, error: BAD_ZONE }
-  // Only a patch that names a scope column or sends rules is checked against the fields: renaming a dataset is never
-  // blocked by a source change.
-  if ((p.scopeColumn !== undefined && p.scopeColumn !== null) || p.rowRules !== undefined) {
-    const bad = checkRules(next.scopeColumn, next.rowRules, fields)
-    if (bad) return { ok: false, error: bad }
-  }
-  const before: Record<string, unknown> = { label: ds.label, hiddenRoles: ds.hiddenRoles, scopeColumn: ds.scopeColumn, rowRules: ds.rowRules, storedTimezone: ds.storedTimezone }
+  const before: Record<string, unknown> = { label: ds.label, hiddenRoles: ds.hiddenRoles, storedTimezone: ds.storedTimezone }
   const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]))
   return { ok: true, next, changed }
 }
@@ -100,13 +76,12 @@ export function planDatasetPatch(ds: StoredDataset, fields: readonly StoredField
 export interface FieldChange { fields: StoredField[]; changedRows: StoredField[]; changed: string[] }
 
 /** Applies the director's field edits to a copy of the fields. Refuses the whole batch on the first problem. */
-export function planFieldPatches(ds: Pick<StoredDataset, 'scopeColumn' | 'rowRules'>, fields: readonly StoredField[], input: unknown): Plan<FieldChange> {
+export function planFieldPatches(fields: readonly StoredField[], input: unknown): Plan<FieldChange> {
   const parsed = FieldPatchesSchema.safeParse(input)
   if (!parsed.success) return { ok: false, error: BAD_INPUT }
   const next = new Map(fields.map((f) => [f.column, { ...f, hiddenRoles: [...f.hiddenRoles] }]))
   const changedColumns = new Set<string>()
   const names = new Set<string>()
-  const used = new Set<string>([...(ds.scopeColumn ? [ds.scopeColumn] : []), ...ds.rowRules.map((r) => r.column)])
   for (const patch of parsed.data as FieldPatch[]) {
     const f = next.get(patch.column)
     if (!f || !COLUMN_RE.test(patch.column)) return { ok: false, error: UNKNOWN_COLUMN }
@@ -114,7 +89,6 @@ export function planFieldPatches(ds: Pick<StoredDataset, 'scopeColumn' | 'rowRul
     if (patch.hiddenRoles !== undefined && JSON.stringify([...new Set(patch.hiddenRoles)].sort()) !== JSON.stringify([...f.hiddenRoles].sort())) { f.hiddenRoles = [...new Set(patch.hiddenRoles)]; names.add('hiddenRoles'); changedColumns.add(f.column) }
     if (patch.position !== undefined && patch.position !== f.position) { f.position = patch.position; names.add('position'); changedColumns.add(f.column) }
     if (patch.listed === false && f.listed) {
-      if (used.has(f.column)) return { ok: false, error: USED_BY_RULE }
       f.listed = false; f.aggregatable = false; names.add('listed'); changedColumns.add(f.column)
     }
     if (patch.listed === true) {
@@ -123,7 +97,6 @@ export function planFieldPatches(ds: Pick<StoredDataset, 'scopeColumn' | 'rowRul
       const type = f.sourceType ?? f.type
       if (type === 'unsupported') return { ok: false, error: CANNOT_LIST_UNSUPPORTED }
       if (type !== f.type) {
-        if (used.has(f.column) && type !== 'text') return { ok: false, error: USED_BY_RULE }
         f.type = type; if (type !== 'number') f.aggregatable = false; names.add('type'); changedColumns.add(f.column)
       }
       if (!f.listed) { f.listed = true; names.add('listed'); changedColumns.add(f.column) }
@@ -184,18 +157,19 @@ export function planSync(fields: readonly StoredField[], source: readonly Source
 // ------------------------------------------------------------------ catalogue
 export const visibleTo = (hidden: readonly RoleId[], who: { role: RoleId; isPlatform: boolean }): boolean => who.isPlatform || !hidden.includes(who.role)
 
-/** A dataset with no scope column runs for organisation admins and the director only (DECISIONS). */
-export const runnableFor = (ds: Pick<StoredDataset, 'scopeColumn'>, who: { role: RoleId; isPlatform: boolean }): boolean =>
-  ds.scopeColumn !== null || who.isPlatform || who.role === 'admin'
-
 /**
- * The listed fields of a dataset that THIS role may use, or null (hidden: the caller answers exactly as for a dataset that
- * does not exist). json, array and unsupported columns never appear, nor does anything missing or changed at the source.
+ * The listed fields of a dataset that THIS role may use, or null (hidden, or its relation is no longer allowed, or its integration
+ * is disabled: the caller answers exactly as for a dataset that does not exist). json, array and unsupported columns never appear, nor does anything missing or changed at the source.
  * The director is never hidden from.
  */
-export function catalogueOf(ds: StoredDataset, fields: readonly StoredField[], who: { role: RoleId; isPlatform: boolean }): CatalogueDataset | null {
+export function catalogueOf(
+  ds: StoredDataset, fields: readonly StoredField[], who: { role: RoleId; isPlatform: boolean }, source: { active: boolean; allowlist: readonly string[] },
+): CatalogueDataset | null {
   if (!ds.relation || ds.namedQuery !== null) return null
-  if (!visibleTo(ds.hiddenRoles, who) || !runnableFor(ds, who)) return null
+  // fail closed, for every role (the director too): the relation must be an EXACT entry of its integration's allowlist, and the integration active
+  // (`source` is required: no caller may skip the allowlist and status check)
+  if ((!source.active || !source.allowlist.includes(ds.relation))) return null
+  if (!visibleTo(ds.hiddenRoles, who)) return null
   const out: CatalogueField[] = []
   for (const f of sortFields([...fields])) {
     if (!f.listed || fieldStatus(f) !== 'ok' || !isUsableType(f.type) || !visibleTo(f.hiddenRoles, who)) continue

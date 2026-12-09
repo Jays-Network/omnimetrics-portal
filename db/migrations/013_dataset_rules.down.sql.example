@@ -3,7 +3,7 @@
 -- stage 4b app release first (nothing may read or write these columns).
 --   psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.down.sql.example
 --
--- DATA LOSS: scope columns, rules, time zones, the listed flag and the sync facts are dropped. After this
+-- DATA LOSS: stored time zones, the listed flag and the sync facts are dropped. After this
 -- every remaining field row counts as allowlisted again (007 had no listed flag), so DELETE fields you do not
 -- want exposed first.
 -- The type CHECK goes back to the 007 list. If a field of type 'array' or 'unsupported' exists, adding it fails
@@ -11,7 +11,7 @@
 -- sees no row without an organisation context, so use postgres).
 --
 -- CHECK AFTER: SELECT count(*) FROM information_schema.columns
---                WHERE (table_name = 'app_datasets' AND column_name IN ('scope_column','row_rules','stored_timezone','synced_at'))
+--                WHERE (table_name = 'app_datasets' AND column_name IN ('stored_timezone','synced_at'))
 --                   OR (table_name = 'app_dataset_fields' AND column_name IN ('listed','source_type','missing'));   -- 0
 
 BEGIN;
@@ -28,11 +28,7 @@ ALTER TABLE app_dataset_fields
     DROP COLUMN IF EXISTS missing;
 
 ALTER TABLE app_datasets
-    DROP CONSTRAINT IF EXISTS app_datasets_scope_column_check,
-    DROP CONSTRAINT IF EXISTS app_datasets_row_rules_check,
     DROP CONSTRAINT IF EXISTS app_datasets_timezone_check,
-    DROP COLUMN IF EXISTS scope_column,
-    DROP COLUMN IF EXISTS row_rules,
     DROP COLUMN IF EXISTS stored_timezone,
     DROP COLUMN IF EXISTS synced_at;
 

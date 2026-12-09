@@ -122,3 +122,10 @@ Rulings recorded: R7 (SQL terminal is director-only; CLAUDE.md hard rule updated
   - Tests: typecheck clean, `pnpm test` 426 (was 396), `pnpm test:db` 103 (was 99). `pnpm build` not run; not clicked through in a browser.
   - Jay: `sudo bash db/test/rebuild_portal_test.sh.example`, `pnpm test:db`, the smoke command (M5_APPLY_CHECKLIST section 6); then section 0A when ready. DECISIONS P1 to P8.
 
+
+- **M5 stage 4b-simplify (2026-12-09): datasets simplified by Jay's rulings. Not committed.** `PORTAL_DATA` stays `mock`; production still refuses mock and pg. Nothing applied anywhere real (013 edited in place).
+  - Removed: dataset rules, scope column, `runnableFor`, the "used by a rule" refusal and the Rules part of the Datasets screen. `DatasetPatch` = `label`, `hiddenRoles`, `storedTimezone`. A dataset is visible to a role unless `hiddenRoles` hides it. Filters are made per dashboard; the future executor applies only the saved spec's filters (DECISIONS T1 to T7; S2, S4, S5, S6 superseded, S3 changed).
+  - `datasets.manage` now held by organisation admins (own organisation) and the director; builders and viewers get `not_found`. Roles, memberships and grants untouched.
+  - 013 (+ down), `rebuild_portal_test.sh.example`, `smoke_m5.sql.example`, M5_APPLY_CHECKLIST, DECISIONS, PLAN_DATA updated.
+  - Tests: `pnpm test` 486 (was 488). `pnpm test:db` and the smoke test NOT run by Claude (need the rebuild first). Removed or changed tests are listed in the stage report.
+  - Next stage (not built): roles (admin/user), sub-accounts, permissions; then the compiler and executor.

@@ -1,4 +1,3 @@
-import type postgres from 'postgres'
 import { CONNECTION_FAILURE } from '@/lib/admin/integration-messages'
 import type { Result } from '@/lib/admin/types'
 import { writeAudit } from '@/lib/audit'
@@ -13,8 +12,8 @@ import {
   catalogueOf, isSourceChanged, planDatasetPatch, planFieldPatches, planSync, sortFields, toFieldRow, type StoredDataset, type StoredField,
 } from './logic'
 import {
-  BAD_INPUT, DatasetCreateSchema, INTEGRATION_DISABLED, KEY_TAKEN, MAX_RULE_VALUES, NAMED_QUERY_UNAVAILABLE, NOT_FOUND, RELATION_NOT_ALLOWED, RELATION_RE, SOURCE_REQUIRED, SYNC_READ_FAILED, syncLimited,
-  type CatalogueDataset, type DatasetCreate, type DatasetPatch, type DatasetRow, type FieldPatch, type FieldType, type RoleId, type RowRule, type SyncSummary,
+  BAD_INPUT, DatasetCreateSchema, INTEGRATION_DISABLED, KEY_TAKEN, NAMED_QUERY_UNAVAILABLE, NOT_FOUND, RELATION_NOT_ALLOWED, RELATION_RE, SOURCE_REQUIRED, SYNC_READ_FAILED, syncLimited,
+  type CatalogueDataset, type DatasetCreate, type DatasetPatch, type DatasetRow, type FieldPatch, type FieldType, type RoleId, type SyncSummary,
 } from './model'
 
 // app_datasets and app_dataset_fields (007, 010, 013), over the tenant path only: withOrg, explicit org_id filters on top of RLS,
@@ -39,25 +38,11 @@ function failed(what: string, error: unknown): never {
 
 interface DsRow {
   id: string; key: string; label: string; integration_id: string; integration_name: string; relation: string | null; named_query: string | null
-  hidden_roles: string[]; scope_column: string | null; row_rules: unknown; stored_timezone: string; synced_at: Date | null; created_at: Date; updated_at: Date
+  hidden_roles: string[]; integration_status: string; relation_allowlist: string[]; stored_timezone: string; synced_at: Date | null; created_at: Date; updated_at: Date
 }
 interface FRow {
   dataset_id: string; column_name: string; label: string; type: string; aggregatable: boolean; position: number; hidden_roles: string[]
   listed: boolean; source_type: string | null; missing: boolean
-}
-
-/** Whatever is stored as rules, as plain data of the right shape. A hostile value stays a string: it is rendered as text. */
-function readRules(raw: unknown): RowRule[] {
-  if (!Array.isArray(raw)) return []
-  return raw.slice(0, 20).map((x) => {
-    const r = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
-    return {
-      column: String(r.column ?? ''),
-      op: r.op === 'not_in' ? 'not_in' : 'in',
-      values: Array.isArray(r.values) ? r.values.slice(0, MAX_RULE_VALUES).map((v) => String(v)) : [],
-      ci: r.ci === true,
-    }
-  })
 }
 
 const storedField = (r: FRow): StoredField => ({
@@ -66,7 +51,7 @@ const storedField = (r: FRow): StoredField => ({
 })
 const storedDataset = (r: DsRow): StoredDataset => ({
   id: r.id, key: r.key, label: r.label, integrationId: r.integration_id, relation: r.relation, namedQuery: r.named_query, hiddenRoles: r.hidden_roles as RoleId[],
-  scopeColumn: r.scope_column, rowRules: readRules(r.row_rules), storedTimezone: r.stored_timezone,
+  storedTimezone: r.stored_timezone,
 })
 const publicRow = (r: DsRow, fields: StoredField[]): DatasetRow => ({
   ...storedDataset(r), integrationName: r.integration_name, sourceChanged: isSourceChanged(fields), syncedAt: r.synced_at?.toISOString() ?? null,
@@ -74,8 +59,8 @@ const publicRow = (r: DsRow, fields: StoredField[]): DatasetRow => ({
 })
 
 const selectDatasets = (tx: Tx, orgId: string, id: string | null) => tx<DsRow[]>`
-  SELECT d.id, d.key, d.label, d.integration_id, i.name AS integration_name, d.relation, d.named_query, d.hidden_roles, d.scope_column, d.row_rules,
-         d.stored_timezone, d.synced_at, d.created_at, d.updated_at
+  SELECT d.id, d.key, d.label, d.integration_id, i.name AS integration_name, d.relation, d.named_query, d.hidden_roles,
+         i.status AS integration_status, i.relation_allowlist, d.stored_timezone, d.synced_at, d.created_at, d.updated_at
     FROM app_datasets d
     JOIN app_integrations i ON i.org_id = d.org_id AND i.id = d.integration_id
    WHERE d.org_id = ${orgId} AND (${id}::uuid IS NULL OR d.id = ${id}::uuid)
@@ -107,8 +92,9 @@ const touch = (tx: Tx, orgId: string, id: string) => tx`UPDATE app_datasets SET 
 const audit = (ctx: OrgCtx, actor: Actor, tx: Tx, action: string, id: string, detail: Record<string, unknown>) =>
   writeAudit({ ctx, action, targetType: 'dataset', targetId: id, detail, ip: actor.ip }, tx)
 const who = (ctx: OrgCtx) => ({ role: ctx.role, isPlatform: ctx.isPlatform })
+const sourceOf = (r: DsRow) => ({ active: r.integration_status === 'active', allowlist: r.relation_allowlist })
 
-// ------------------------------------------------------------------ manage (datasets.manage = director)
+// ------------------------------------------------------------------ manage (datasets.manage = organisation admins and the director)
 export async function list(ctx: OrgCtx): Promise<Result<{ datasets: DatasetRow[] }>> {
   const no = refusal(ctx)
   if (no) return no
@@ -166,14 +152,13 @@ export async function update(ctx: OrgCtx, actor: Actor, id: string, patch: Datas
     return await withOrg(ctx, async (tx) => {
       const found = await loadForUpdate(tx, ctx.org.id, id)
       if (!found) return gone
-      const plan = planDatasetPatch(storedDataset(found.row), found.fields, patch)
+      const plan = planDatasetPatch(storedDataset(found.row), patch)
       if (!plan.ok) return invalid(plan.error)
       if (plan.changed.length === 0) return { ok: true as const, dataset: publicRow(found.row, found.fields) }
       const n = plan.next
       await tx`
         UPDATE app_datasets
-           SET label = ${n.label}, hidden_roles = ${tx.array(n.hiddenRoles, 1009)}, scope_column = ${n.scopeColumn},
-               row_rules = ${tx.json(n.rowRules as unknown as postgres.JSONValue)}, stored_timezone = ${n.storedTimezone}, updated_at = now()
+           SET label = ${n.label}, hidden_roles = ${tx.array(n.hiddenRoles, 1009)}, stored_timezone = ${n.storedTimezone}, updated_at = now()
          WHERE id = ${id} AND org_id = ${ctx.org.id}`
       await audit(ctx, actor, tx, 'dataset.update', id, { fields: plan.changed })
       const after = (await loadAll(tx, ctx.org.id, id))[0]!
@@ -205,7 +190,7 @@ export async function updateFields(ctx: OrgCtx, actor: Actor, id: string, patche
     return await withOrg(ctx, async (tx) => {
       const found = await loadForUpdate(tx, ctx.org.id, id)
       if (!found) return gone
-      const plan = planFieldPatches(storedDataset(found.row), found.fields, patches)
+      const plan = planFieldPatches(found.fields, patches)
       if (!plan.ok) return invalid(plan.error)
       if (plan.changedRows.length === 0) return { ok: true as const, dataset: publicRow(found.row, found.fields) }
       for (const f of plan.changedRows) {
@@ -289,7 +274,7 @@ export async function catalogue(ctx: OrgCtx): Promise<Result<{ datasets: Catalog
   assertOrgCtx(ctx)
   if (!ctx.capabilities.includes('dashboards.view')) return gone
   const all = await withOrg(ctx, (tx) => loadAll(tx, ctx.org.id, null))
-  const datasets = all.flatMap((d) => catalogueOf(storedDataset(d.row), d.fields, who(ctx)) ?? [])
+  const datasets = all.flatMap((d) => catalogueOf(storedDataset(d.row), d.fields, who(ctx), sourceOf(d.row)) ?? [])
   return { ok: true, datasets }
 }
 
@@ -299,6 +284,6 @@ export async function catalogueFor(ctx: OrgCtx, datasetId: string): Promise<Resu
   if (!ctx.capabilities.includes('dashboards.view')) return gone
   if (!isUuid(datasetId)) return gone
   const found = (await withOrg(ctx, (tx) => loadAll(tx, ctx.org.id, datasetId)))[0]
-  const dataset = found && catalogueOf(storedDataset(found.row), found.fields, who(ctx))
+  const dataset = found && catalogueOf(storedDataset(found.row), found.fields, who(ctx), sourceOf(found.row))
   return dataset ? { ok: true, dataset } : gone
 }

@@ -5,7 +5,8 @@ import type { Result } from '@/lib/admin/types'
 
 // Datasets, generic. Client-safe: nothing here names a table, column, client or rule of any one data source.
 // A dataset is DATA the director chose: which relation of an integration, which of its columns to list,
-// their labels and visibility per role, and the rules (scope column, exclusions, stored time zone).
+// their labels and visibility per role, and the stored time zone. There are NO dataset-level rules, scope column or
+// locked filters (Jay, 2026-12-09): filters are made per dashboard, by the person building it.
 // No SQL text is stored or accepted anywhere in this module.
 
 export const FIELD_TYPES = ['text', 'number', 'boolean', 'date', 'timestamp', 'json', 'array', 'unsupported'] as const
@@ -23,23 +24,7 @@ export const KEY_RE = /^[a-z][a-z0-9_]{0,62}$/
 /** `name` or `schema.name`; the integration's allowlist must carry the same string. */
 export const RELATION_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$/
 
-export const MAX_RULES = 20
-export const MAX_RULE_VALUES = 200
-export const MAX_RULE_VALUE_LENGTH = 200
 export const MAX_FIELD_PATCHES = 500
-
-// ------------------------------------------------------------------ rules (data only)
-export const RowRuleSchema = z
-  .object({
-    column: z.string().max(63).regex(COLUMN_RE),
-    op: z.enum(['in', 'not_in']),
-    /** Plain values, only ever data. An empty list would match nothing (or everything), so it is refused. */
-    values: z.array(z.string().trim().min(1).max(MAX_RULE_VALUE_LENGTH)).min(1).max(MAX_RULE_VALUES),
-    ci: z.boolean(),
-  })
-  .strict()
-export type RowRule = z.infer<typeof RowRuleSchema>
-export const RowRulesSchema = z.array(RowRuleSchema).max(MAX_RULES)
 
 export const DEFAULT_TIMEZONE = 'UTC'
 let zones: Set<string> | undefined
@@ -68,8 +53,6 @@ export const DatasetPatchSchema = z
   .object({
     label: z.string().trim().min(1).max(120).optional(),
     hiddenRoles: z.array(z.enum(ROLE_IDS)).max(3).optional(),
-    scopeColumn: z.string().max(63).nullable().optional(),
-    rowRules: RowRulesSchema.optional(),
     storedTimezone: z.string().min(1).max(64).optional(),
   })
   .strict()
@@ -114,8 +97,6 @@ export interface DatasetRow {
   relation: string | null
   namedQuery: string | null
   hiddenRoles: RoleId[]
-  scopeColumn: string | null
-  rowRules: RowRule[]
   storedTimezone: string
   /** A LISTED field is missing from the source or has another type there. */
   sourceChanged: boolean
@@ -159,13 +140,10 @@ export const RELATION_NOT_ALLOWED = 'That relation is not on the connection’s 
 export const INTEGRATION_DISABLED = 'That connection is disabled.'
 export const KEY_TAKEN = 'Another dataset already uses that key.'
 export const BAD_INPUT = 'Check the dataset details.'
-export const BAD_RULES = 'Check the rules: each one needs a listed text column and 1 to 200 values (at most 20 rules).'
-export const BAD_COLUMN = 'Choose a listed text column.'
 export const BAD_ZONE = 'Choose a valid time zone.'
 export const UNKNOWN_COLUMN = 'That column is not part of this dataset.'
 export const CANNOT_LIST_UNSUPPORTED = 'This column type is not supported, so it cannot be listed.'
 export const CANNOT_LIST_MISSING = 'This column is no longer in the source, so it cannot be listed.'
 export const NOT_AGGREGATABLE = 'Only a number column can be aggregated.'
-export const USED_BY_RULE = 'A rule or the scope column uses this column. Change the rules first.'
 export const syncLimited = (seconds: number) => `Too many syncs. Try again in ${seconds} seconds.`
 export const SYNC_READ_FAILED = 'The column list could not be read from the source.'

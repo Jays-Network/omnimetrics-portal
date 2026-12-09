@@ -1,6 +1,8 @@
 -- 013_dataset_rules.sql.example
--- Dataset rules and field listing, as DATA (Jay's ruling, 2026-11-27: the platform is generic, no rule of any
--- one source is code). NOT APPLIED BY CLAUDE; no app code reads these columns until the stage 4b release.
+-- Dataset field listing and stored time zone, as DATA (Jay's rulings, 2026-11-27 and 2026-12-09: the platform is generic; there are
+-- NO dataset-level rules, scope column or locked filters: filters are made per dashboard by whoever builds it).
+-- (The file name keeps its old "rules" name; it is not applied anywhere real, so it was edited in place.)
+-- NOT APPLIED BY CLAUDE; no app code reads these columns until the stage 4b release.
 --
 -- RUN AS:  portal_owner (owner_role, the table owner), in the portal database omnimetrics_portal.
 --          After 010 and 011 (cut-over order: ... 010, 011, 012, 013; 013 does not need 012).
@@ -9,15 +11,10 @@
 --             -v platform_role=<role>   (default portal_platform; portal_test_platform)
 -- Rollback: 013_dataset_rules.down.sql.example (roll it back BEFORE 010's rollback)
 --
--- app_datasets gets (the three the stage asked for, plus one read-only fact):
---   scope_column     TEXT NULL     one column name, or none. A dataset without it is runnable by organisation
---                                  admins and the director only (a later stage may widen this; DECISIONS).
---   row_rules        JSONB         an ARRAY of at most 20 rules {column, op, values, ci}. DATA ONLY: no SQL text is
---                                  stored here and none is accepted. The shape of each rule, and that every column
---                                  is a LISTED text field of the dataset, is checked by the app on save (Zod and
---                                  the repository); the database checks only that it is an array of at most 20.
---   stored_timezone  TEXT          IANA zone the source stores its timestamps in. Valid zone names are checked by
---                                  the app (Intl.supportedValuesOf); the database checks the length (1 to 64).
+-- app_datasets gets:
+--   stored_timezone  TEXT          IANA zone the source stores its timestamps in (a plain per-dataset fact, default UTC).
+--                                  Valid zone names are checked by the app (Intl.supportedValuesOf); the database checks
+--                                  the length (1 to 64).
 --   synced_at        TIMESTAMPTZ   when "Sync fields" last read the column list (display only).
 -- app_datasets.base_filter_ref STAYS IN THE TABLE BUT IS UNUSED BY THE APP. It was the id of a base filter kept in
 -- code (PLAN_DATA section 4, now superseded). Nothing writes or reads it; it is left so that no column is
@@ -41,14 +38,14 @@
 --
 -- CHECKS AFTER RUNNING:
 --   SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
---     WHERE table_name = 'app_datasets' AND column_name IN ('scope_column','row_rules','stored_timezone','synced_at') ORDER BY 1;
---     -- row_rules jsonb NO '[]'::jsonb | scope_column text YES | stored_timezone text NO 'UTC'::text | synced_at timestamptz YES
+--     WHERE table_name = 'app_datasets' AND column_name IN ('stored_timezone','synced_at') ORDER BY 1;
+--     -- stored_timezone text NO 'UTC'::text | synced_at timestamptz YES   (and NO scope_column or row_rules column)
 --   SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
 --     WHERE table_name = 'app_dataset_fields' AND column_name IN ('listed','source_type','missing') ORDER BY 1;
 --     -- listed boolean NO false | missing boolean NO false | source_type text YES
---   SELECT conname FROM pg_constraint WHERE conrelid IN ('app_datasets'::regclass, 'app_dataset_fields'::regclass) AND conname ~ '(rules|scope|timezone|listed|source_type|type)_check$' ORDER BY 1;
---   BEGIN; INSERT INTO app_datasets (org_id,integration_id,key,label,relation,row_rules)
---     SELECT org_id,id,'x','x','t','{}' FROM app_integrations LIMIT 1; ROLLBACK;     -- ERROR (check), as a role with context
+--   SELECT conname FROM pg_constraint WHERE conrelid IN ('app_datasets'::regclass, 'app_dataset_fields'::regclass) AND conname ~ '(timezone|listed|source_type|type)_check$' ORDER BY 1;
+--   BEGIN; INSERT INTO app_datasets (org_id,integration_id,key,label,relation,stored_timezone)
+--     SELECT org_id,id,'x','x','t','' FROM app_integrations LIMIT 1; ROLLBACK;     -- ERROR (app_datasets_timezone_check), as a role with context
 
 \if :{?app_role}
 \else
@@ -78,15 +75,8 @@ END $$;
 
 -- ---- app_datasets ---------------------------------------------------------------------------------------
 ALTER TABLE app_datasets
-    ADD COLUMN scope_column    TEXT,
-    ADD COLUMN row_rules       JSONB NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN stored_timezone TEXT NOT NULL DEFAULT 'UTC',
     ADD COLUMN synced_at       TIMESTAMPTZ,
-    ADD CONSTRAINT app_datasets_scope_column_check
-        CHECK (scope_column IS NULL OR scope_column ~ '^[A-Za-z_][A-Za-z0-9_]{0,62}$'),
-    -- jsonb_typeof = 'array' AND jsonb_array_length <= 20; the CASE keeps jsonb_array_length away from non-arrays
-    ADD CONSTRAINT app_datasets_row_rules_check
-        CHECK (CASE WHEN jsonb_typeof(row_rules) = 'array' THEN jsonb_array_length(row_rules) <= 20 ELSE false END),
     ADD CONSTRAINT app_datasets_timezone_check
         CHECK (length(stored_timezone) BETWEEN 1 AND 64);
 
@@ -115,7 +105,7 @@ DECLARE
     c text;
     bad text;
 BEGIN
-    FOREACH c IN ARRAY ARRAY['scope_column', 'row_rules', 'stored_timezone', 'synced_at', 'base_filter_ref'] LOOP
+    FOREACH c IN ARRAY ARRAY['stored_timezone', 'synced_at', 'base_filter_ref'] LOOP
         IF NOT (has_column_privilege(r, 'app_datasets', c, 'SELECT') AND has_column_privilege(r, 'app_datasets', c, 'INSERT')
                 AND has_column_privilege(r, 'app_datasets', c, 'UPDATE')) THEN
             RAISE EXCEPTION '013: % cannot read, insert and update app_datasets.%', r, c;
