@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  CREDENTIALS_REQUIRED, CREDENTIALS_REQUIRED_ON_MOVE, HOST_LISTED, HOST_NOT_ALLOWED, HOST_RESERVED, INTEGRATION_NAME_TAKEN, MANAGED_NO_DELETE, MANAGED_NO_EDIT,
+  CONNECTION_FAILURE as FAILURE, CREDENTIALS_REQUIRED, CREDENTIALS_REQUIRED_ON_MOVE, HOST_LISTED, HOST_NOT_ALLOWED, HOST_RESERVED, INTEGRATION_NAME_TAKEN, MANAGED_NO_DELETE, MANAGED_NO_EDIT,
   hostInUse, portOutOfRange, testsLimited,
 } from '@/lib/admin/integration-messages'
 import { HostInputSchema, IntegrationInputSchema, type AllowedHost, type AuditEntry, type HostInput, type IntegrationInput, type IntegrationRow, type Result } from '@/lib/admin/types'
@@ -35,16 +35,6 @@ function refusal(ctx: OrgCtx): Result<never> | null {
   return null
 }
 
-const FAILURE: Record<Category, string> = {
-  dns: 'The host name could not be resolved.',
-  refused: 'The server refused the connection.',
-  timeout: 'The connection timed out.',
-  tls: 'A secure connection could not be established.',
-  auth: 'The server refused the sign-in.',
-  not_allowed: 'This connection is not allowed (host, port or status).',
-  unsupported: 'Testing this kind of connection is not supported.',
-  other: 'Could not connect. Check the database and credentials.',
-}
 const message = (o: TestOutcome) => (o.ok ? `Connected${o.serverVersion ? ` (PostgreSQL ${o.serverVersion})` : ''}.` : (FAILURE[o.category] ?? FAILURE.other))
 
 interface Row {

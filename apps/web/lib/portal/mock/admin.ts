@@ -77,6 +77,7 @@ export const integrations = {
     if (cur.managed) return invalid(MANAGED_NO_DELETE)
     db().integrations.set(c.org.id, list.filter((r) => r !== cur))
     db().vault.delete(`${c.org.id}:${id}`)
+    db().datasets.set(c.org.id, (db().datasets.get(c.org.id) ?? []).filter((d) => d.ds.integrationId !== id)) // datasets over it go too (007 cascade, as pg)
     audit(c, actor, 'integration.delete', 'integration', id, { name: cur.name })
     return { ok: true }
   },

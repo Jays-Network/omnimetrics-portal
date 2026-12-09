@@ -1,5 +1,5 @@
 -- smoke_m5.sql.example
--- Behavioural smoke test of migrations 005-010 and 012 in the THROWAWAY database portal_test.
+-- Behavioural smoke test of migrations 005-010, 012 and 013 in the THROWAWAY database portal_test.
 -- 012 must be applied (db/test/rebuild_portal_test.sh.example does it), otherwise tests 540-547 FAIL.
 -- 012 tests (540-547, 771): token_version is INTEGER NOT NULL DEFAULT 0; every login is at 0; the app role
 -- can read and UPDATE it but not INSERT it, has no table-wide UPDATE and cannot write is_platform_admin;
@@ -246,6 +246,18 @@ BEGIN
           (545, 'app', 'a', '012: app role cannot UPDATE is_platform_admin', $q$SELECT has_column_privilege(current_user, 'app_users', 'is_platform_admin', 'UPDATE')::text$q$, 'false', NULL),
           (546, 'app', 'a', '012: a bump works and returns the new version', $q$WITH u AS (UPDATE app_users SET token_version = token_version + 1 WHERE id = {user_a} RETURNING token_version) SELECT token_version::text FROM u$q$, '1', NULL),
           (547, 'app', 'a', '012: INSERT naming token_version refused', $q$INSERT INTO app_users (username, email, hashed_password, token_version) VALUES ('smoke_tv', 'tv@example.test', 'h', 5)$q$, 'ERR:permission denied', NULL),
+          (550, 'app', 'a', '013: the four dataset columns exist', $q$SELECT count(*)::text FROM information_schema.columns WHERE table_name = 'app_datasets' AND column_name IN ('scope_column', 'row_rules', 'stored_timezone', 'synced_at')$q$, '4', NULL),
+          (551, 'app', 'a', '013: a dataset starts with no rules, no scope column and UTC', $q$SELECT row_rules::text || ',' || coalesce(scope_column, 'null') || ',' || stored_timezone FROM app_datasets WHERE key = 'ds'$q$, '[],null,UTC', NULL),
+          (552, 'app', 'a', '013: a field starts NOT listed and not missing', $q$SELECT listed::text || ',' || missing::text FROM app_dataset_fields WHERE column_name = 'c'$q$, 'false,false', NULL),
+          (553, 'app', 'a', '013: 21 rules refused by CHECK', $q$UPDATE app_datasets SET row_rules = (SELECT jsonb_agg('{}'::jsonb) FROM generate_series(1, 21)) WHERE key = 'ds'$q$, 'ERR:check constraint', NULL),
+          (554, 'app', 'a', '013: rules that are not an array refused by CHECK', $q$UPDATE app_datasets SET row_rules = '{}'::jsonb WHERE key = 'ds'$q$, 'ERR:check constraint', NULL),
+          (555, 'app', 'a', '013: a scope column that is not a plain identifier refused by CHECK', $q$UPDATE app_datasets SET scope_column = 'a"; DROP TABLE x; --' WHERE key = 'ds'$q$, 'ERR:check constraint', NULL),
+          (556, 'app', 'a', '013: an unsupported column cannot be listed (CHECK)', $q$INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) SELECT org_id, id, 'u', 'U', 'unsupported', true FROM app_datasets WHERE key = 'ds'$q$, 'ERR:check constraint', NULL),
+          (557, 'app', 'a', '013: an unsupported column can be stored unlisted', $q$INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) SELECT org_id, id, 'u', 'U', 'unsupported', false FROM app_datasets WHERE key = 'ds'$q$, 'OK', NULL),
+          (558, 'app', 'a', '013: an array column can be listed (display only)', $q$INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, listed) SELECT org_id, id, 'arr', 'A', 'array', true FROM app_datasets WHERE key = 'ds'$q$, 'OK', NULL),
+          (559, 'app', 'a', '013: a dataset cannot point at another organisation''s integration (composite FK)', $q$UPDATE app_datasets SET integration_id = {b_integ} WHERE key = 'ds'$q$, 'ERR:foreign key', NULL),
+          (560, 'app', 'a', '013: the app role may UPDATE the rules column', $q$SELECT has_column_privilege(current_user, 'app_datasets', 'row_rules', 'UPDATE')::text$q$, 'true', NULL),
+          (561, 'app', 'a', '013: the app role still has no TRUNCATE on datasets', $q$SELECT has_table_privilege(current_user, 'app_datasets', 'TRUNCATE')::text$q$, 'false', NULL),
           -- ===== 6xx: settings ====================================================================
           (600, 'app', 'a', 'system scope write refused (an org admin is just portal_app + org context)', $q$INSERT INTO app_settings (scope, key, value) VALUES ('system', 'language', '"en"')$q$, 'ERR:row-level security', NULL),
           (601, 'app', 'a', 'another user''s scope write refused', $q$INSERT INTO app_settings (scope, user_id, key, value) VALUES ('user', {user_b}, 'language', '"en"')$q$, 'ERR:row-level security', NULL),
@@ -260,6 +272,7 @@ BEGIN
           (720, 'platform', 'none', 'no access to app_users', $q$SELECT count(*) FROM app_users$q$, 'ERR:permission denied', NULL),
           (721, 'platform', 'none', 'no access to {T}',      $q$SELECT count(*) FROM {T}$q$, 'ERR:permission denied', 'denied'),
           (771, 'platform', 'none', '012: platform role has no SELECT or UPDATE on app_users columns', $q$SELECT has_any_column_privilege(current_user, 'app_users', 'SELECT,UPDATE')::text$q$, 'false', NULL),
+          (772, 'platform', 'none', '013: platform role has no SELECT or UPDATE on any dataset column', $q$SELECT has_any_column_privilege(current_user, 'app_datasets', 'SELECT,UPDATE')::text$q$, 'false', NULL),
           (730, 'platform', 'none', 'memberships readable without org context', $q$SELECT (count(*) >= 0)::text FROM app_memberships$q$, 'true', NULL),
           (731, 'platform', 'none', 'membership INSERT passes RLS (fails later on the user FK)', $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'viewer' FROM app_orgs LIMIT 1$q$, 'ERR:foreign key', NULL),
           (732, 'platform', 'none', 'membership UPDATE allowed', $q$UPDATE app_memberships SET is_active = false$q$, 'OK', NULL),

@@ -1,6 +1,8 @@
 # Plan: real data through datasets, the query compiler and the SQL terminal (M5 stage 4)
 
-Status: DRAFT for Jay, 2026-11-27. Design only. Nothing here is built.
+Status: DRAFT for Jay, 2026-11-27. Design only. Nothing here is built, except stage 4b (built 2026-12-08, see below).
+
+> **REVISED 2026-12-08 (Jay's ruling for stage 4b, overrides this plan where they differ).** The platform is generic and `jaysnet_data` is just one external source. NOTHING in `lib/datasets/` or anywhere in the core names a column, table, folder, client or rule of Jay's data, and there is NO "pack" and NO code registry of base filters. The director picks tables and columns, labels them and sets rules per dataset as DATA (`scope_column`, `row_rules`, `stored_timezone`, migration 013). Superseded: **section 4 (all of it), the `base_filter_ref` row of section 1 and every use of base filter ids (`worldrisk.v1`, `adars.v1` and the like), the panel list of section 6.3 / stage 4e, the `adars_tracking` line of section 0, stage 4b's row in section 10, and open questions Q2, Q4 and Q5.** Each is marked below. How a rule becomes a WHERE clause is stage 4c's job (the compiler reads the rule data); stage 4b only stores and validates it. Named queries stay "not available yet".
 Sources: CLAUDE.md, `docs/CONTEXT.md` (R1 to R7), `docs/DECISIONS.md`, `docs/PLAN_BUILDER.md`, `docs/PLAN_PHASE2.md`, migrations 004, 007, 010, 011, and the current code.
 Grafana SQL: there is none under `docs/`. The eight dashboard exports are in `grafana-export/`; `docs/PLAN_PHASE2.md` describes the Tracking Sheets panels; the architecture brief section 9 maps SQL to API routes.
 
@@ -18,7 +20,7 @@ Words used here: **director** = platform admin. **Admin** = organisation admin. 
 | `PORTAL_DATA` is `mock` and production refuses `pg`. | Stage 4 is reviewed in development until the cut-over. |
 | `getReadonlyDb()` / `DATABASE_URL_READONLY` is one fixed connection to one source. | Removed in 4d: data is read only through integrations. |
 | The tracking tables have no index on `folder_name` or any date, and the portal may not add one. | Full scans against a 10 s timeout. Measure early (4d). |
-| No column list for `adars_tracking` has been supplied. | No ADARS dataset is designed in detail (Q4). |
+| ~~No column list for `adars_tracking` has been supplied.~~ SUPERSEDED 2026-12-08. | No source is designed in detail any more: the director syncs any allowlisted relation's column list (stage 4b). |
 
 ## 1. The dataset model
 
@@ -30,9 +32,10 @@ A **dataset** is: one integration + EITHER an allowlisted relation (table or vie
 | `integration_id` | `app_datasets` | Which connection. Composite FK keeps it inside the organisation. |
 | `relation` | `app_datasets` | `name` or `schema.name` (bare name = `public`). Must appear exactly in the integration's `relation_allowlist`, checked on save AND on every run. A schema name alone in the allowlist allows nothing in v1. |
 | `named_query` | `app_datasets` | Id of a query in code. Exactly one of this and `relation` (007 CHECK). |
-| `base_filter_ref` | `app_datasets` | Id of a base filter in code (section 4). Required: a dataset without a known one does not run. |
+| ~~`base_filter_ref`~~ | `app_datasets` | SUPERSEDED 2026-12-08: the column stays in the table (007) but is UNUSED by the application. Scoping and exclusions are data on the dataset: `scope_column`, `row_rules`, `stored_timezone` (013). A dataset with no `scope_column` is runnable by admins and the director only. |
 | `hidden_roles` | `app_datasets` | Roles that cannot see the dataset at all. |
-| Fields | `app_dataset_fields` | `column_name`, `label`, `type` (text, number, boolean, date, timestamp, json), `aggregatable`, `position`, `hidden_roles`. A column not listed cannot be used. |
+| Fields | `app_dataset_fields` | `column_name`, `label`, `type` (text, number, boolean, date, timestamp, json, **array, unsupported** since 013), `aggregatable`, `position`, `hidden_roles`, and since 013 `listed` (default false: every synced column arrives proposed and NOT listed), `source_type`, `missing`. A column that is not listed cannot be used; json and array columns can be listed for display only; unsupported ones cannot be listed. No default comes from a column name. |
+| `scope_column`, `row_rules`, `stored_timezone`, `synced_at` | `app_datasets` | 013. One text column that says which part of the data a person may see; up to 20 rules `{column, op: in/not_in, values (up to 200), ci}` that only name listed text columns; the zone the source writes its times in (IANA or UTC). Data only, no SQL. |
 
 Rules for fields:
 - A relation dataset's fields are columns of the relation. A named dataset's fields are the output columns of the query.
@@ -164,6 +167,8 @@ It always runs in a read-only transaction that is rolled back.
 6. Jay approves; only then is the dataset row created. Any later change to the SQL bumps `version` and repeats 1 to 5.
 
 ## 4. Scoping and business rules, in one place
+
+> **SUPERSEDED 2026-12-08 (Jay's ruling, stage 4b).** Everything in this section assumed code-registered base filters (`lib/datasets/base-filters.ts`, one per `base_filter_ref`) with rules of one particular data source written into the platform. That is replaced by per-dataset DATA: `scope_column`, `row_rules` and `stored_timezone` (migration 013, set by the director on the Datasets screen). The compiler (4c) will turn that data into parameterised WHERE clauses; R1, R2, R4 and the hidden-field rules of CONTEXT.md are then expressed as rules a director enters, not as code. Kept below only as the record of what was proposed.
 
 The executor applies the base filter. Panels, specs, variables and named SQL cannot add, remove or replace it. Base filters live in `lib/datasets/base-filters.ts`, one per `base_filter_ref`.
 
@@ -310,6 +315,8 @@ Rules for shaping:
 | Weekly | area | bar |
 | Daily | line | bar |
 
+> **SUPERSEDED 2026-12-08:** the list of ready-made panels built in code for one data source is dropped with the registry of base filters; panels are built from the director's datasets. (The paragraph below is the old plan.)
+
 4e gives each panel it builds Grafana's shape. Changing a chart type is presentation (R6 allows it); changing what is counted is not. Heatmap stays mock and is labelled so.
 
 ## 7. The SQL terminal (R7, director only)
@@ -388,10 +395,10 @@ Each stage stops for Jay's "approved". Real data sits behind a new setting `PORT
 
 | Stage | Scope | Tests | Jay sees | NOT included | Rollback |
 |---|---|---|---|---|---|
-| **4b** Datasets and catalogue | datasets repository (mock and pg), `datasets.manage`, field sync, catalogue per role replaces mock fields, variable names its dataset | contract mock/pg, isolation matrix, hidden fields in catalogue | director screen listing datasets and fields; builder shows real field labels | any query of source data except column names | revert; delete dataset rows |
+| **4b** Datasets and catalogue (REVISED 2026-12-08: generic datasets, row rules as data, `datasets.manage`, director screen; built) | datasets repository (mock and pg), `datasets.manage`, field sync, catalogue per role replaces mock fields, variable names its dataset | contract mock/pg, isolation matrix, hidden fields in catalogue | director screen listing datasets and fields; builder shows real field labels | any query of source data except column names | revert; delete dataset rows |
 | **4c** Compiler | `compile()`, base filters, panel `accepts`, shaping | A1 to A4, A8, A9, R1, scope; all pure | test output and a "show SQL" line for the director in development (text and parameter count, no run) | connections, UI data | revert; nothing runs it |
 | **4d** Executor, first dataset | pools, limits, cache, errors; one generic WorldRisk dataset; admin and director only; `getReadonlyDb` removed | synthetic table in `portal_test`; A5 to A7, A10, A12, A13 | a table and a stat of real rows; timings for the 10 s limit | named queries, Grafana parity, ADARS, builders and viewers | `PORTAL_QUERIES` off |
-| **4e** Tracking Sheets | named query mechanism; Grand Total, then Active Tracks, then Escorts, one at a time; Monthly, Dispatched, Daily, Weekly only after Q5 | section 3 steps, golden tests, parity table | the built panels on real data (the rest stay mock), with the parity table | Heatmap map, Audit, Devices, FQM, ADARS; Monthly, Dispatched, Daily, Weekly until Q5 is answered | disable one dataset, or flag off |
+| **4e** ~~Tracking Sheets~~ SUPERSEDED 2026-12-08 (no ready-made panels in code) | named query mechanism; Grand Total, then Active Tracks, then Escorts, one at a time; Monthly, Dispatched, Daily, Weekly only after Q5 | section 3 steps, golden tests, parity table | the built panels on real data (the rest stay mock), with the parity table | Heatmap map, Audit, Devices, FQM, ADARS; Monthly, Dispatched, Daily, Weekly until Q5 is answered | disable one dataset, or flag off |
 | **4f** Non-admin scope | tracking-scope editing in pg, builders and viewers get data | scope and cache tests with real memberships | a test viewer sees only their folders | client logins (needs TOTP, CONTEXT Q3/Q6/Q7) | restrict executor to admins again |
 | **4g** SQL terminal | parser, run, audit | section 7 abuse table, A15 | director runs a statement | saving results, other roles | remove `terminal.run` at the route |
 
@@ -404,10 +411,10 @@ Anything that would change a number is only proposed here and in DECISIONS.md (D
 | # | Question | My default | If you answer differently | Blocks |
 |---|---|---|---|---|
 | Q1 | Should named queries be files in the repository that you approve, with only you able to create datasets? | Yes, both. | Typing SQL into a screen needs a new migration, a new R7-style ruling and much more security work. Letting org admins create datasets needs rules for which base filters they may pick. | 4b |
-| Q2 | Should a plain (generic) WorldRisk dataset also leave out the `WorldRisk Contractors` workspace and `ZZZ Archive` folders, and what should "All" include there? (D11) | Leave out only `test sheets`; "All" is every allowed folder. | Excluding them makes generic counts lower and closer to most Grafana panels. | 4d |
+| Q2 (SUPERSEDED 2026-12-08) | Should a plain (generic) WorldRisk dataset also leave out the `WorldRisk Contractors` workspace and `ZZZ Archive` folders, and what should "All" include there? (D11) | Leave out only `test sheets`; "All" is every allowed folder. | Excluding them makes generic counts lower and closer to most Grafana panels. | 4d |
 | Q3 | Which columns should viewers and builders not see? | `raw_data` selectable by nobody; escort names, device numbers and coordinates hidden from viewers; internal ids hidden from viewers and builders. | The field list changes; no code change. | 4b |
-| Q4 | For ADARS: can you give the `adars_tracking` column list, say whether `client_group` is a stored column or worked out from `client_name`, whether users are limited by client group, and whether anything there is like `test sheets`? | No ADARS datasets until answered. (CONTEXT says it is a column; the Grafana SQL works groups out with a CASE.) | Defines the ADARS base filter. | ADARS only |
-| Q5 | Monthly, Dispatched, Daily and Weekly in Grafana choose projects by worked-out labels (Moxico, Cross border Archives, a client name that calls FQM and Glencore Bridge rows "Steinweg Bridge"). Choosing by folder only is required by "folder first" and R2 but changes their counts. May the portal choose these four by folder? (D2, D3, D4) | I build none of the four until you rule. Grand Total, Active Tracks and Escorts follow Grafana as D1 and D5 to D10 say, including the `now-6h` default range for Escorts (D10). | If yes, build them by folder and record each count difference. If you want the labels kept, the scoping rule needs your exception first. | 4e (those four panels) |
+| Q4 (SUPERSEDED 2026-12-08) | For ADARS: can you give the `adars_tracking` column list, say whether `client_group` is a stored column or worked out from `client_name`, whether users are limited by client group, and whether anything there is like `test sheets`? | No ADARS datasets until answered. (CONTEXT says it is a column; the Grafana SQL works groups out with a CASE.) | Defines the ADARS base filter. | ADARS only |
+| Q5 (SUPERSEDED 2026-12-08) | Monthly, Dispatched, Daily and Weekly in Grafana choose projects by worked-out labels (Moxico, Cross border Archives, a client name that calls FQM and Glencore Bridge rows "Steinweg Bridge"). Choosing by folder only is required by "folder first" and R2 but changes their counts. May the portal choose these four by folder? (D2, D3, D4) | I build none of the four until you rule. Grand Total, Active Tracks and Escorts follow Grafana as D1 and D5 to D10 say, including the `now-6h` default range for Escorts (D10). | If yes, build them by folder and record each count difference. If you want the labels kept, the scoping rule needs your exception first. | 4e (those four panels) |
 | Q6 | In which time zone do the sync scripts write `row_modified_at`, and when a time range is applied to a date-only column, should it count whole days? (D12) | Zone unconfirmed, so no hour buckets and no hours-since-update numbers; ranges on date columns behave as Grafana does. | Enables hour charts and Audit datasets; whole-day ranges change counts. | Audit datasets; can wait |
 | Q7 | Is it right that only organisation admins and you see real data until stage 4f, with no client logins before two-factor sign-in? | Yes. | Earlier access for others moves 4f before 4e. | Can wait |
 | Q8 | May I add a PostgreSQL parser library (libpg-query or pgsql-parser, WASM)? | Yes, when 4e starts. | Without it, named queries are checked by eye only and the terminal is not built. | 4g (and the automatic check in 4e) |

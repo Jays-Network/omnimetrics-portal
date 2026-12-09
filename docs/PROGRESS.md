@@ -82,6 +82,13 @@ Rulings recorded: R7 (SQL terminal is director-only; CLAUDE.md hard rule updated
   - Tests: unit 273 green (contract suite on the mock, route manifest, error mapping). `pnpm test:db` (contract on pg, isolation matrix, grants, context) per M5_APPLY_CHECKLIST section 8.
   - Open: `listAll` returns 0 for integration and dashboard counts (`portal_platform` has no grant); no UI or API sets folder or organisation-wide grants; access rules in DECISIONS.md await Jay.
 
+- **M5 stage 4b (2026-12-08, REVISED): generic datasets repository, field catalogue, row rules, director screen. Not committed, 013 NOT applied.** `PORTAL_DATA` stays `mock`; production still refuses mock and pg.
+  - Code: `lib/datasets/{model,logic,introspect,mock,pg}.ts` (generic, grep-tested), `lib/portal/pg/datasets.ts` (re-export), routes `api/portal/o/[orgSlug]/datasets` and `.../datasets/catalogue`, screen `components/admin/datasets-view.tsx` + admin tab (director only), `components/builder/catalogue-context.tsx` (builder picks fields from the catalogue; mock fields remain the fallback and the mock seed). `prepareTarget` split out of the connection test.
+  - DB: `db/migrations/013_dataset_rules.sql.example` (+ down), added to the rebuild script, smoke tests 550 to 561 and 772, and the apply checklist (cut-over after 010 and 011).
+  - Docs: DECISIONS S1 to S16; PLAN_DATA marks sections superseded (see its banner).
+  - Tests: see the stage report. `pnpm test:db` needs the rebuild first (013 in portal_test): `su -`, `bash db/test/rebuild_portal_test.sh.example`, `exit`.
+  - Not in this stage: compiler, executor, named queries, query-time enforcement, any data read other than column names.
+
 ## Next
 - Jay reviews M1, then "approved" for M2 (org switcher refinements, content tree, dashboards list/viewer on mock data).
 - Step 3 stays parked until M5 (needs the per-org reader roles first).

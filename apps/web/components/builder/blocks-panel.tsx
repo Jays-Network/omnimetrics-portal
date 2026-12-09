@@ -1,18 +1,19 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { GripVertical, Plus, Trash2 } from 'lucide-react'
-import { FN_FIELD, FN_LABEL, GRAINS, MOCK_FIELDS, OPS_FOR, OP_LABEL, fieldById, type FieldType, type MeasureFn } from '@/lib/builder/fields'
+import { FN_FIELD, FN_LABEL, GRAINS, OPS_FOR, OP_LABEL, lookupIn, type FieldDef, type FieldLookup, type FieldType, type MeasureFn } from '@/lib/builder/fields'
 import {
   KIND_LABEL, allowedKinds, blockIssues, blocksToSpec, canAddBlock, changeChart, insertBlock, newBlock, reorderBlocks, setPanelOption, setPanelTitle, specToBlocks,
-  type Block, type BlockKindId,
+  setPanelDataset, type Block, type BlockKindId,
 } from '@/lib/builder/model'
 import { PANEL_COLORS, PANEL_TYPES, getPanelType, type PanelSpec } from '@/lib/panels/registry'
 import { CATEGORIES } from '@/lib/panels/types'
 import { cn } from '@/lib/utils'
+import { useCatalogue } from './catalogue-context'
 
 // Brand chart colours per block kind (Scratch look: one colour per kind).
 const KIND_STYLE: Record<BlockKindId, string> = {
@@ -24,22 +25,29 @@ const KIND_STYLE: Record<BlockKindId, string> = {
   limit: 'border-l-brand-border-strong bg-brand-surface-raised/60',
 }
 const KIND_DOT: Record<BlockKindId, string> = { chart: 'bg-chart-2', filter: 'bg-chart-3', groupBy: 'bg-chart-1', measure: 'bg-chart-4', sort: 'bg-chart-5', limit: 'bg-brand-border-strong' }
-const TYPE_RING: Record<FieldType, string> = { text: 'border-chart-1', number: 'border-chart-4', date: 'border-chart-2' }
+const TYPE_RING: Record<FieldType, string> = { text: 'border-chart-1', number: 'border-chart-4', date: 'border-chart-2', timestamp: 'border-chart-2', boolean: 'border-chart-3' }
+const isTime = (t?: FieldType) => t === 'date' || t === 'timestamp'
+
+/** The fields of the panel's dataset (the server catalogue), shared by every block of the stack. */
+const FieldsCtx = createContext<{ fields: FieldDef[]; lookup: FieldLookup }>({ fields: [], lookup: () => undefined })
+const useFields = () => useContext(FieldsCtx)
 
 const slot = 'h-8 rounded-full border bg-brand-primary px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent'
 const COLOR_NAME: Record<string, string> = { 'chart-2': 'Purple', 'chart-3': 'Blue', 'chart-4': 'Indigo', 'chart-5': 'Pale blue' }
 
 function FieldSelect({ label, value, onChange, accept }: { label: string; value: string; onChange: (v: string) => void; accept: FieldType[] }) {
-  const f = fieldById(value)
+  const { fields, lookup } = useFields()
+  const f = lookup(value)
   return (
     <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={cn(slot, f ? TYPE_RING[f.type] : 'border-brand-border-strong')} title={f ? `${f.label} (${f.type})` : label}>
       {!f ? <option value="">Pick a field</option> : null}
-      {MOCK_FIELDS.filter((x) => accept.includes(x.type)).map((x) => <option key={x.id} value={x.id}>{x.label} ({x.type})</option>)}
+      {fields.filter((x) => accept.includes(x.type)).map((x) => <option key={x.id} value={x.id}>{x.label} ({x.type})</option>)}
     </select>
   )
 }
 
 function BlockBody({ b, update, onChart }: { b: Block; update: (b: Block) => void; onChart: (id: string) => void }) {
+  const { lookup } = useFields()
   const border = 'border-brand-border-strong'
   switch (b.kind) {
     case 'chart':
@@ -53,10 +61,10 @@ function BlockBody({ b, update, onChart }: { b: Block; update: (b: Block) => voi
         </select>
       )
     case 'filter': {
-      const f = fieldById(b.field)
+      const f = lookup(b.field)
       return (
         <>
-          <FieldSelect label="Filter field" value={b.field} accept={['text', 'number', 'date']} onChange={(v) => { const t = fieldById(v)!.type; update({ ...b, field: v, op: OPS_FOR[t].includes(b.op) ? b.op : OPS_FOR[t][0]! }) }} />
+          <FieldSelect label="Filter field" value={b.field} accept={['text', 'number', 'boolean', 'date', 'timestamp']} onChange={(v) => { const t = lookup(v)!.type; update({ ...b, field: v, op: OPS_FOR[t].includes(b.op) ? b.op : OPS_FOR[t][0]! }) }} />
           <select aria-label="Comparison" value={b.op} onChange={(e) => update({ ...b, op: e.target.value as typeof b.op })} className={cn(slot, border)}>
             {OPS_FOR[f?.type ?? 'text'].map((o) => <option key={o} value={o}>{OP_LABEL[o]}</option>)}
           </select>
@@ -65,11 +73,11 @@ function BlockBody({ b, update, onChart }: { b: Block; update: (b: Block) => voi
       )
     }
     case 'groupBy': {
-      const f = fieldById(b.field)
+      const f = lookup(b.field)
       return (
         <>
-          <FieldSelect label="Group by field" value={b.field} accept={['text', 'date']} onChange={(v) => update({ ...b, field: v, grain: fieldById(v)?.type === 'date' ? b.grain ?? 'day' : undefined })} />
-          {f?.type === 'date' ? (
+          <FieldSelect label="Group by field" value={b.field} accept={['text', 'date', 'timestamp']} onChange={(v) => update({ ...b, field: v, grain: isTime(lookup(v)?.type) ? b.grain ?? 'day' : undefined })} />
+          {isTime(f?.type) ? (
             <select aria-label="Time grain" value={b.grain ?? 'day'} onChange={(e) => update({ ...b, grain: e.target.value as typeof GRAINS[number] })} className={cn(slot, border)}>
               {GRAINS.map((g) => <option key={g} value={g}>per {g}</option>)}
             </select>
@@ -81,7 +89,7 @@ function BlockBody({ b, update, onChart }: { b: Block; update: (b: Block) => voi
       const need = FN_FIELD[b.fn]
       return (
         <>
-          <select aria-label="Function" value={b.fn} onChange={(e) => { const fn = e.target.value as MeasureFn; const n = FN_FIELD[fn]; const cur = b.field ? fieldById(b.field) : undefined; update({ ...b, fn, field: n && cur && n.includes(cur.type) ? b.field : undefined }) }} className={cn(slot, border)}>
+          <select aria-label="Function" value={b.fn} onChange={(e) => { const fn = e.target.value as MeasureFn; const n = FN_FIELD[fn]; const cur = b.field ? lookup(b.field) : undefined; update({ ...b, fn, field: n && cur && n.includes(cur.type) ? b.field : undefined }) }} className={cn(slot, border)}>
             {(Object.keys(FN_LABEL) as MeasureFn[]).map((fn) => <option key={fn} value={fn}>{FN_LABEL[fn]}</option>)}
           </select>
           {need ? <FieldSelect label="Measure field" value={b.field ?? ''} accept={need} onChange={(v) => update({ ...b, field: v })} /> : <span className="text-xs text-brand-text-muted">of rows</span>}
@@ -91,7 +99,7 @@ function BlockBody({ b, update, onChart }: { b: Block; update: (b: Block) => voi
     case 'sort':
       return (
         <>
-          <FieldSelect label="Sort field" value={b.field} accept={['text', 'number', 'date']} onChange={(v) => update({ ...b, field: v })} />
+          <FieldSelect label="Sort field" value={b.field} accept={['text', 'number', 'date', 'timestamp']} onChange={(v) => update({ ...b, field: v })} />
           <select aria-label="Direction" value={b.dir} onChange={(e) => update({ ...b, dir: e.target.value as 'asc' | 'desc' })} className={cn(slot, border)}>
             <option value="desc">high to low</option>
             <option value="asc">low to high</option>
@@ -169,6 +177,10 @@ function Stack({ children }: { children: React.ReactNode }) {
  * `onChange(spec, key)`: edits sharing a key collapse into one undo step.
  */
 export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec: PanelSpec; onChange: (s: PanelSpec, key?: string) => void }) {
+  const cat = useCatalogue()
+  const datasetKey = cat.effectiveKey(spec.dataset)
+  const fields = cat.fieldsFor(datasetKey)
+  const lookup = useMemo(() => lookupIn(fields), [fields])
   const [blocks, setBlocks] = useState<Block[]>(() => specToBlocks(spec))
   const [notice, setNotice] = useState('')
   const seq = useRef(0)
@@ -177,21 +189,21 @@ export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec
   // Re-derive the blocks when the spec changed from outside (selection, undo, restore). Our own edits
   // always satisfy `blocksToSpec(blocks) == spec`, so they never reset the drafts.
   useEffect(() => {
-    if (JSON.stringify(blocksToSpec(spec, blocks)) !== JSON.stringify(spec)) setBlocks(specToBlocks(spec))
+    if (JSON.stringify(blocksToSpec(spec, blocks, lookup)) !== JSON.stringify(spec)) setBlocks(specToBlocks(spec))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelId, spec])
 
-  const issues = blockIssues(blocks)
+  const issues = blockIssues(blocks, lookup)
   const apply = (next: Block[], key?: string) => {
     setBlocks(next)
-    onChange(blocksToSpec(spec, next), key)
+    onChange(blocksToSpec(spec, next, lookup), key)
   }
   const chartId = spec.chart
   const type = getPanelType(chartId)
   const add = (kind: Exclude<BlockKindId, 'chart'>) => {
     const why = canAddBlock(chartId, blocks, kind)
     if (why) return setNotice(why)
-    apply(insertBlock(blocks, newBlock(kind, `${kind}-n${++seq.current}`)))
+    apply(insertBlock(blocks, newBlock(kind, `${kind}-n${++seq.current}`, cat.loaded ? fields : undefined)))
     setNotice(`${KIND_LABEL[kind]} block added`)
   }
   const move = (from: number, to: number) => {
@@ -201,7 +213,7 @@ export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec
     setNotice('Block moved')
   }
   const onChart = (id: string) => {
-    const { spec: next, dropped } = changeChart(spec, id)
+    const { spec: next, dropped } = changeChart(spec, id, lookup)
     setBlocks(specToBlocks(next))
     onChange(next)
     setNotice(dropped.length ? `Removed blocks this chart type does not take: ${dropped.map((k) => KIND_LABEL[k]).join(', ')}` : 'Chart type changed')
@@ -218,6 +230,14 @@ export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec
     <div className="space-y-3">
       <section aria-label="Panel options" className="space-y-2">
         <h3 className="font-display text-xs font-semibold uppercase tracking-wide text-brand-text-muted">Panel options</h3>
+        {cat.loaded && type && type.blocks.length > 0 ? (
+          <label className="block text-xs">Dataset
+            <select aria-label="Dataset" value={datasetKey ?? ''} onChange={(e) => onChange(setPanelDataset(spec, e.target.value), `dataset:${panelId}`)} className="mt-0.5 h-8 w-full rounded-md border border-brand-border-strong bg-brand-primary px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent">
+              {!datasetKey ? <option value="">Pick a dataset</option> : null}
+              {cat.datasets.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+            </select>
+          </label>
+        ) : null}
         <label className="block text-xs">Title
           <input value={spec.title ?? ''} onChange={(e) => onChange(setPanelTitle(spec, e.target.value), `title:${panelId}`)} className="mt-0.5 h-8 w-full rounded-md border border-brand-border-strong bg-brand-primary px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent" />
         </label>
@@ -242,6 +262,7 @@ export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec
             {palette.map((k) => <PaletteChip key={k} kind={k} reason={canAddBlock(chartId, blocks, k)} onAdd={() => add(k)} />)}
           </div>
           <Stack>
+            <FieldsCtx.Provider value={{ fields, lookup }}>
             <SortableContext items={blocks.map((b) => b.id)} strategy={verticalListSortingStrategy}>
               <ol className="m-0 p-0" aria-label="Block stack">
                 {blocks.map((b, i) => (
@@ -249,6 +270,7 @@ export function BlocksPanel({ panelId, spec, onChange }: { panelId: string; spec
                 ))}
               </ol>
             </SortableContext>
+            </FieldsCtx.Provider>
           </Stack>
         </DndContext>
         <p className="text-xs text-brand-text-muted" role="status" aria-live="polite">{notice || 'Click a chip or drag it onto the stack. Alt+Up/Down reorders a focused block.'}</p>

@@ -14,6 +14,7 @@ export default async function AdminLayout({ children, params }: { children: Reac
       : { label: 'Organisation', href: `${base}/admin/organisation` },
     { label: 'Users', href: `${base}/admin/users` },
     { label: 'Accounts', href: `${base}/admin/accounts` },
+    ...(access.capabilities.includes('datasets.manage') ? [{ label: 'Datasets', href: `${base}/admin/datasets` }] : []),
   ]
   return (
     <div className="flex h-full min-h-0 flex-col">

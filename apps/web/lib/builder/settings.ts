@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { PORTAL_TIMEZONE } from '@omnimetrics/types'
-import { fieldById } from './fields'
+import { fieldById, type FieldLookup } from './fields'
 
 // Dashboard settings: part of the dashboard spec (so they are validated, undoable and versioned with it).
 // Everything here is PRESENTATION or behaviour of the viewer. None of it changes how data is bucketed or
@@ -32,12 +32,14 @@ export const isSafeUrl = (u: string): boolean => /^(https?:\/\/[^\s]+|mailto:[^\
 
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/, 'Use lowercase letters, digits and underscores, starting with a letter (max 32)')
 
-export const VariableSchema = z
+const variableShape = z
   .object({
     name,
     label: z.string().max(60).default(''),
     type: z.enum(['dropdown', 'custom', 'interval', 'text', 'constant']),
-    /** dropdown: a text field of the dataset allowlist (the options are read from the dataset on the server in M5). */
+    /** dropdown: the dataset (a key from the catalogue) the options are read from. */
+    dataset: z.string().max(80).optional(),
+    /** dropdown: a text field of that dataset's catalogue (the options are read from the dataset on the server). */
     field: z.string().max(64).optional(),
     /** custom: the list. interval: the allowed durations. constant: the single value. */
     values: z.array(z.string().max(80)).max(100).default([]),
@@ -46,10 +48,18 @@ export const VariableSchema = z
     default: z.union([z.string().max(80), z.array(z.string().max(80)).max(100)]).optional(),
   })
   .strict()
-  .superRefine((v, ctx) => {
+
+/**
+ * The checks that need a field list. `lookup` is the catalogue of the variable's dataset (what the caller may see: a hidden field
+ * and a field that does not exist answer alike). `requireDataset`: a dropdown must name its dataset (the editor demands it;
+ * the plain schema below still reads variables saved before datasets existed).
+ */
+export function variableSchemaWith(lookup: FieldLookup, requireDataset: boolean) {
+  return variableShape.superRefine((v, ctx) => {
     const bad = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message })
     if (v.type === 'dropdown') {
-      const f = v.field ? fieldById(v.field) : undefined
+      if (requireDataset && !v.dataset) bad('dataset', 'Pick a dataset')
+      const f = v.field ? lookup(v.field) : undefined
       if (!f) bad('field', 'Pick a dataset field')
       else if (f.type !== 'text') bad('field', 'A dropdown reads the values of a text field')
     }
@@ -59,6 +69,9 @@ export const VariableSchema = z
     if ((v.type === 'text' || v.type === 'constant' || v.type === 'interval') && (v.multi || v.includeAll)) bad('multi', 'Only dropdown and custom variables take several values or "All"')
     if (Array.isArray(v.default) && !v.multi) bad('default', 'Several default values need "multi-value"')
   })
+}
+/** Fallback schema (fields from the mock list, dataset optional): what a saved dashboard is read with. */
+export const VariableSchema = variableSchemaWith(fieldById, false)
 export type Variable = z.infer<typeof VariableSchema>
 
 export const LinkSchema = z

@@ -3,6 +3,7 @@ import type * as A from '../mock/admin' // types only: there is no mock fallback
 import type { Portal } from '../types'
 import * as account_ from './account'
 import * as content from './content'
+import * as datasetsRepo from '@/lib/datasets/pg'
 import * as dashboards from './dashboards'
 import * as integrationsRepo from './integrations'
 import { assertOrgCtx, type OrgCtx } from './org'
@@ -59,6 +60,18 @@ const settings: Portal['settings'] = {
   set: async (c, actor, scope, values, unset) => settingsRepo.set(own(c), actor, scope, values, unset),
 }
 
+const datasets: Portal['datasets'] = {
+  list: async (c) => datasetsRepo.list(own(c)),
+  get: async (c, id) => datasetsRepo.get(own(c), id),
+  create: async (c, actor, input) => datasetsRepo.create(own(c), actor, input),
+  update: async (c, actor, id, patch) => datasetsRepo.update(own(c), actor, id, patch),
+  remove: async (c, actor, id) => datasetsRepo.remove(own(c), actor, id),
+  updateFields: async (c, actor, id, patches) => datasetsRepo.updateFields(own(c), actor, id, patches),
+  syncFields: async (c, actor, id) => datasetsRepo.syncFields(own(c), actor, id),
+  catalogue: async (c) => datasetsRepo.catalogue(own(c)),
+  catalogueFor: async (c, id) => datasetsRepo.catalogueFor(own(c), id),
+}
+
 export const pgPortal: Portal = {
   mode: 'pg',
   orgs: { listAccessible: orgs.listAccessible, listAll: orgs.listAll },
@@ -74,6 +87,7 @@ export const pgPortal: Portal = {
     setGrants: async (ctx, nodeId, rows) => dashboards.setGrants(own(ctx), nodeId, rows),
   },
   integrations,
+  datasets,
   organisations,
   users,
   accounts,

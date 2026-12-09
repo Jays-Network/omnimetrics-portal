@@ -1,12 +1,17 @@
 import type { Role } from '@omnimetrics/types'
 import type { AllowedHost, AuditEntry, IntegrationRow, SessionRow } from '@/lib/admin/types'
 import type { PartialSettings } from '@/lib/settings/model'
+import type { StoredDataset, StoredField } from '@/lib/datasets/logic'
+import type { SourceColumn } from '@/lib/datasets/model'
 
 // MOCK admin data (M4): in memory on globalThis, keyed by organisation id. Nothing is stored or sent anywhere.
 // Obviously fake names. The credentials vault is private to this module's service and never read by a response builder.
 export interface MOrg { id: string; slug: string; name: string; status: 'active' | 'suspended' | 'archived'; dashboards: number }
 export interface MUser { id: string; username: string; email: string; isPlatform: boolean }
 export interface MMember { userId: string; orgId: string; role: Role; active: boolean; folders: string[] | null; grants: string }
+
+/** A mock dataset: the stored rows exactly as pg keeps them (datasets/logic.ts is shared), plus the three timestamps. */
+export interface MDataset { ds: StoredDataset; fields: StoredField[]; syncedAt: string | null; createdAt: string; updatedAt: string }
 
 export interface AdminDB {
   orgs: MOrg[]
@@ -21,6 +26,10 @@ export interface AdminDB {
   passwords: Map<string, string>
   tests: Map<string, number[]> // rate limit: `${orgId}:${actor}` -> timestamps
   settings: { system: PartialSettings; org: Map<string, PartialSettings>; user: Map<string, PartialSettings> }
+  /** Datasets by organisation id. */
+  datasets: Map<string, MDataset[]>
+  /** What a mock "source" reports for a relation (column names and types only), by relation. */
+  datasetSource: Map<string, SourceColumn[]>
   seq: number
 }
 
@@ -67,7 +76,7 @@ function seed(): AdminDB {
   const vault = new Map<string, string>()
   integrations.set(wr, [
     { ...LOCAL_ROW, lastTest: { ok: true, at: iso(90), message: 'Connected (mock).' } },
-    { id: 'int-wr-1', name: 'WorldRisk warehouse', kind: 'postgres', host: 'db.mock-wr.internal', port: 5432, database: 'wr_reporting', relations: ['reporting'], sslMode: 'verify-full', status: 'ok', managed: false, hasCredentials: true, keyId: 'k1', rotatedAt: iso(60 * 24 * 12), usedBy: 2, lastTest: { ok: true, at: iso(300), message: 'Connected (mock).' } },
+    { id: 'int-wr-1', name: 'WorldRisk warehouse', kind: 'postgres', host: 'db.mock-wr.internal', port: 5432, database: 'wr_reporting', relations: ['reporting.mock_units'], sslMode: 'verify-full', status: 'ok', managed: false, hasCredentials: true, keyId: 'k1', rotatedAt: iso(60 * 24 * 12), usedBy: 2, lastTest: { ok: true, at: iso(300), message: 'Connected (mock).' } },
   ])
   vault.set(`${wr}:int-wr-1`, 'seed-secret-not-a-real-password')
   integrations.set(ad, [{ ...LOCAL_ROW, lastTest: null }])
@@ -79,7 +88,22 @@ function seed(): AdminDB {
     { id: 's-maria-1', userId: 'u-maria', device: 'Chrome on macOS', ip: '10.0.3.x', startedAt: iso(500), lastSeenAt: iso(45), current: false },
     { id: 's-ana-1', userId: 'u-ana', device: 'Chrome on Android', ip: '10.0.4.x', startedAt: iso(900), lastSeenAt: iso(200), current: false },
   ]
-  return { orgs, users, members, integrations, vault, hosts, audit: [], sessions, passwords: new Map(), tests: new Map(), settings: { system: {}, org: new Map(), user: new Map() }, seq: 100 }
+  const f = (column: string, label: string, type: StoredField['type'], position: number, aggregatable = false): StoredField =>
+    ({ column, label, type, aggregatable, position, hiddenRoles: [], listed: true, sourceType: type, missing: false })
+  const mockUnits: MDataset = {
+    ds: { id: 'ds-mock-units', key: 'mock_units', label: 'Units (mock)', integrationId: 'int-wr-1', relation: 'reporting.mock_units', namedQuery: null, hiddenRoles: [], scopeColumn: 'unit_group', rowRules: [], storedTimezone: 'UTC' },
+    fields: [
+      f('event_time', 'Event time', 'date', 0), f('unit_group', 'Unit group', 'text', 1), f('country', 'Country', 'text', 2), f('status', 'Status', 'text', 3), f('unit_id', 'Unit', 'text', 4),
+      f('trips', 'Trips', 'number', 5, true), f('distance_km', 'Distance (km)', 'number', 6, true), f('dwell_hours', 'Dwell time (hours)', 'number', 7, true),
+    ],
+    syncedAt: iso(60), createdAt: iso(60 * 24), updatedAt: iso(60),
+  }
+  const datasets = new Map<string, MDataset[]>([[wr, [mockUnits]]])
+  const datasetSource = new Map<string, SourceColumn[]>([[
+    'reporting.mock_units',
+    [...mockUnits.fields.map((x) => ({ name: x.column, type: x.type })), { name: 'notes_json', type: 'json' }, { name: 'labels', type: 'array' }, { name: 'signal_blob', type: 'unsupported' }],
+  ]])
+  return { orgs, users, members, integrations, vault, hosts, audit: [], sessions, passwords: new Map(), tests: new Map(), settings: { system: {}, org: new Map(), user: new Map() }, datasets, datasetSource, seq: 100 }
 }
 
 const g = globalThis as unknown as { __omniMockAdmin?: AdminDB }

@@ -6,9 +6,10 @@ import Link from 'next/link'
 import { Plus, Trash2, Undo2 } from 'lucide-react'
 import type { ContentNode, GrantAccess, GrantRow } from '@omnimetrics/types'
 import { parseSpec, type DashSpec, type DashVersion } from '@/lib/builder/model'
-import { MOCK_FIELDS } from '@/lib/builder/fields'
+import { MOCK_FIELDS, fieldById } from '@/lib/builder/fields'
+import { useCatalogue } from './catalogue-context'
 import {
-  DEFAULT_REFRESH_LIST, DashSettingsSchema, LinkSchema, MIN_REFRESH_S, VariableSchema, WEEK_START_LABEL, resolveTimezone,
+  DEFAULT_REFRESH_LIST, DashSettingsSchema, LinkSchema, MIN_REFRESH_S, VariableSchema, WEEK_START_LABEL, resolveTimezone, variableSchemaWith,
   type DashLink, type DashSettings, type Variable,
 } from '@/lib/builder/settings'
 import { cn } from '@/lib/utils'
@@ -306,14 +307,18 @@ function PanelTab({ s, setS }: Pick<TabProps, 's' | 'setS'>) {
 
 /* ------------------------------------------------------------------ Variables */
 
-const blankVar = (): Variable => ({ name: '', label: '', type: 'dropdown', field: 'country', values: [], multi: false, includeAll: false })
+const blankVar = (dataset?: string, field = 'country'): Variable => ({ name: '', label: '', type: 'dropdown', ...(dataset ? { dataset } : {}), field, values: [], multi: false, includeAll: false })
 
 function VariablesTab({ s, tryApply }: Pick<TabProps, 's' | 'tryApply'>) {
+  const cat = useCatalogue()
+  const textFields = (key?: string) => (cat.loaded ? cat.fieldsFor(key) : MOCK_FIELDS).filter((f) => f.type === 'text')
   const [editing, setEditing] = useState<number | 'new' | null>(null)
   const [draft, setDraft] = useState<Variable>(blankVar())
   const [err, setErr] = useState<string | null>(null)
-  const start = (i: number | 'new') => { setEditing(i); setDraft(i === 'new' ? blankVar() : { ...s.variables[i]! }); setErr(null) }
-  const parsed = VariableSchema.safeParse(draft)
+  const fresh = () => { const key = cat.effectiveKey(); return cat.loaded ? blankVar(key, textFields(key)[0]?.id ?? '') : blankVar() }
+  const start = (i: number | 'new') => { setEditing(i); setDraft(i === 'new' ? fresh() : { ...s.variables[i]! }); setErr(null) }
+  // With a catalogue the field must be one the caller may see in the variable's dataset, and a dropdown must name that dataset.
+  const parsed = (cat.loaded ? variableSchemaWith(cat.lookupFor(draft.dataset), true) : VariableSchema).safeParse(draft)
   const problem = parsed.success ? null : `${parsed.error.issues[0]!.path.join('.') || 'variable'}: ${parsed.error.issues[0]!.message}`
   const save = () => {
     if (!parsed.success) return
@@ -350,10 +355,19 @@ function VariablesTab({ s, tryApply }: Pick<TabProps, 's' | 'tryApply'>) {
                 <option value="dropdown">Dropdown (from a dataset field)</option><option value="custom">Custom list</option><option value="interval">Interval</option><option value="text">Text box</option><option value="constant">Constant</option>
               </select>
             </Field>
+            {draft.type === 'dropdown' && cat.loaded ? (
+              <Field label="Dataset">
+                <select aria-label="Dataset" value={draft.dataset ?? ''} onChange={(e) => setDraft((d) => ({ ...d, dataset: e.target.value || undefined, field: textFields(e.target.value)[0]?.id ?? '' }))} className={input}>
+                  {!draft.dataset ? <option value="">Pick a dataset</option> : null}
+                  {cat.datasets.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                </select>
+              </Field>
+            ) : null}
             {draft.type === 'dropdown' ? (
               <Field label="Dataset field">
                 <select aria-label="Dataset field" value={draft.field ?? ''} onChange={(e) => set('field', e.target.value)} className={input}>
-                  {MOCK_FIELDS.filter((f) => f.type === 'text').map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                  {!draft.field || !textFields(draft.dataset).some((f) => f.id === draft.field) ? <option value={draft.field ?? ''}>Pick a field</option> : null}
+                  {textFields(draft.dataset).map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
                 </select>
               </Field>
             ) : null}

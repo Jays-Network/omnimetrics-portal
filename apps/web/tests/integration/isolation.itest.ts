@@ -6,6 +6,8 @@ import type { ContentOp } from '@omnimetrics/types'
 import * as account from '@/lib/portal/pg/account'
 import * as content from '@/lib/portal/pg/content'
 import * as dashboards from '@/lib/portal/pg/dashboards'
+import * as datasets from '@/lib/portal/pg/datasets'
+import { columnsDriver } from '@/lib/datasets/introspect'
 import { driver } from '@/lib/integrations/test-connection'
 import * as integrations from '@/lib/portal/pg/integrations'
 import { NotFound } from '@/lib/portal/pg/errors'
@@ -28,13 +30,15 @@ let removeIsoHost: (() => Promise<void>) | undefined
 beforeAll(async () => { removeIsoHost = await committedHost(HOST) })
 afterAll(async () => { await removeIsoHost?.() })
 
+const DS_RELATION = 'reporting.units'
 const source = (name: string) => ({ name, kind: 'postgres' as const, host: HOST, port: 5432, database: 'portal_test', relations: [], sslMode: 'disable' as const, username: 'iso_user', credentials: 'iso-password' })
 
 let w: World
 /** Ids in organisation B (and one dashboard in A to aim cross-references from). */
-let b: { folder: string; dash: string; deletedBatch: string; integration: string }
+let b: { folder: string; dash: string; deletedBatch: string; integration: string; dsIntegration: string; dataset: string }
 let a: { folder: string; dash: string }
 let actors: org.OrgCtx[] // A admin, A builder, A viewer: each with the most access its role can hold
+let directorA: org.OrgCtx // the director standing in A: the only role that manages datasets
 
 async function seed() {
   const bCtx = await w.ctx(w.bAdmin, w.orgB.slug)
@@ -54,7 +58,13 @@ async function seed() {
   if (!del.ok) throw new Error(del.error)
   const made = await integrations.save(bCtx, as(bCtx), source(`B secret source ${tag}`))
   if (!made.ok) throw new Error(made.error)
-  b = { folder: bFolder, dash: bDash, deletedBatch: del.batchId!, integration: made.row.id }
+  // a dataset of B, over a connection of B that allows one relation (a dataset needs the relation on the list)
+  const bDirector = await w.ctx(w.director, w.orgB.slug)
+  const dsSource = await integrations.save(bCtx, as(bCtx), { ...source(`B secret dataset source ${tag}`), relations: [DS_RELATION] })
+  if (!dsSource.ok) throw new Error(dsSource.error)
+  const ds = await datasets.create(bDirector, as(bDirector), { key: 'b_secret', label: 'B secret dataset', integrationId: dsSource.row.id, relation: DS_RELATION })
+  if (!ds.ok) throw new Error(ds.error)
+  b = { folder: bFolder, dash: bDash, deletedBatch: del.batchId!, integration: made.row.id, dsIntegration: dsSource.row.id, dataset: ds.dataset.id }
   const set = await settings.set(bCtx, as(bCtx), 'org', { dateFormat: 'MDY' })
   if (!set.ok) throw new Error(set.error)
 
@@ -63,6 +73,7 @@ async function seed() {
   await w.grant(w.orgA.id, w.aBuilder.id, null, 'edit')
   await w.grant(w.orgA.id, w.aViewer.id, null, 'view')
   actors = [aCtx, await w.ctx(w.aBuilder), await w.ctx(w.aViewer)]
+  directorA = await w.ctx(w.director)
 }
 
 /** The session actor behind a ctx. */
@@ -81,14 +92,16 @@ const snapshot = () =>
     integrations: await tx`
       SELECT id, name, host, port, database, ssl_mode, relation_allowlist, credential_source, cred_key_id, has_credentials, status, rotated_at, updated_at
         FROM app_integrations WHERE org_id = ${w.orgB.id} ORDER BY id`,
+    datasets: await tx`SELECT * FROM app_datasets WHERE org_id = ${w.orgB.id} ORDER BY id`,
+    datasetFields: await tx`SELECT * FROM app_dataset_fields WHERE org_id = ${w.orgB.id} ORDER BY dataset_id, column_name`,
   }))
 
 /** A value or the message it threw, so "same answer" can be compared. */
 const outcome = (p: Promise<unknown>) => p.then((value) => ({ value }), (e: Error) => ({ threw: e.message }))
 
 /** B's id must answer exactly like a random id, for every A role. */
-async function sameAsMissing(call: (ctx: org.OrgCtx, id: string) => Promise<unknown>, foreign: string, missing = randomUUID() as string) {
-  for (const ctx of actors) {
+async function sameAsMissing(call: (ctx: org.OrgCtx, id: string) => Promise<unknown>, foreign: string, missing = randomUUID() as string, who: org.OrgCtx[] = actors) {
+  for (const ctx of who) {
     const got = await outcome(call(ctx, foreign))
     expect(got, ctx.role).toEqual(await outcome(call(ctx, missing)))
     expect(JSON.stringify(got), ctx.role).not.toContain('B secret')
@@ -287,6 +300,54 @@ const matrix: Record<string, () => Promise<void>> = {
       expect(await settings.set(ctx, as(ctx), 'user', { dateFormat: 'DMY' })).toMatchObject({ ok: true })
     }
   },
+  // Datasets (stage 4b): only the director manages them, so A's three roles are refused whatever the id, and the director
+  // standing in A meets B's ids as ids that do not exist.
+  'datasets.list': async () => {
+    for (const ctx of actors) expect(await datasets.list(ctx)).toMatchObject({ ok: false, code: 'not_found' })
+    const r = await datasets.list(directorA)
+    expect(r).toMatchObject({ ok: true, datasets: [] })
+    noForeign(r)
+  },
+  'datasets.get': async () => {
+    await sameAsMissing((ctx, id) => datasets.get(ctx, id), b.dataset)
+    await sameAsMissing((ctx, id) => datasets.get(ctx, id), b.dataset, randomUUID(), [directorA])
+  },
+  'datasets.create': async () => {
+    const make = (ctx: org.OrgCtx, id: string) => datasets.create(ctx, as(ctx), { key: 'planted', label: 'Planted', integrationId: id, relation: DS_RELATION })
+    await sameAsMissing(make, b.dsIntegration)
+    await sameAsMissing(make, b.dsIntegration, randomUUID(), [directorA])
+  },
+  'datasets.update': async () => {
+    const call = (ctx: org.OrgCtx, id: string) => datasets.update(ctx, as(ctx), id, { label: 'Hacked', hiddenRoles: ['viewer'] })
+    await sameAsMissing(call, b.dataset)
+    await sameAsMissing(call, b.dataset, randomUUID(), [directorA])
+  },
+  'datasets.remove': async () => {
+    await sameAsMissing((ctx, id) => datasets.remove(ctx, as(ctx), id), b.dataset)
+    await sameAsMissing((ctx, id) => datasets.remove(ctx, as(ctx), id), b.dataset, randomUUID(), [directorA])
+  },
+  'datasets.updateFields': async () => {
+    const call = (ctx: org.OrgCtx, id: string) => datasets.updateFields(ctx, as(ctx), id, [{ column: 'region', listed: true }])
+    await sameAsMissing(call, b.dataset)
+    await sameAsMissing(call, b.dataset, randomUUID(), [directorA])
+  },
+  'datasets.syncFields': async () => {
+    const read = vi.spyOn(columnsDriver, 'read').mockResolvedValue([{ name: 'region', type: 'text' }])
+    await sameAsMissing((ctx, id) => datasets.syncFields(ctx, as(ctx), id), b.dataset)
+    await sameAsMissing((ctx, id) => datasets.syncFields(ctx, as(ctx), id), b.dataset, randomUUID(), [directorA])
+    expect(read).not.toHaveBeenCalled() // a foreign id never reaches the connector
+    read.mockRestore()
+  },
+  'datasets.catalogue': async () => {
+    for (const ctx of [...actors, directorA]) {
+      const r = await datasets.catalogue(ctx)
+      expect(r).toMatchObject({ ok: true, datasets: [] })
+      noForeign(r)
+    }
+  },
+  'datasets.catalogueFor': async () => {
+    await sameAsMissing((ctx, id) => datasets.catalogueFor(ctx, id), b.dataset, randomUUID(), [...actors, directorA])
+  },
 }
 
 /** Needs migration 012 in portal_test. */
@@ -299,7 +360,7 @@ async function withSessionVersion<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const modules = { account, content, dashboards, integrations, org, organisations, orgs, settings, users }
+const modules = { account, content, dashboards, datasets, integrations, org, organisations, orgs, settings, users }
 
 type Call = () => Promise<unknown>
 const SECRETS = /hashed_?password|\$2[aby]\$/i
@@ -320,7 +381,27 @@ describe('no repository function returns a password hash', () => {
     const doomed = await integrations.save(admin, me, source(`Scan doomed ${tag}`))
     if (!kept.ok || !doomed.ok) throw new Error('integration fixtures')
     let hostId = ''
+    vi.spyOn(driver, 'resolve').mockResolvedValue(['203.0.113.10'])
+    vi.spyOn(columnsDriver, 'read').mockResolvedValue([{ name: 'region', type: 'text' }, { name: 'amount', type: 'number' }])
+    const dsSource = await integrations.save(admin, me, { ...source(`Scan datasets ${tag}`), relations: [DS_RELATION] })
+    if (!dsSource.ok) throw new Error('dataset integration fixture')
+    const dsMade = await datasets.create(director, boss, { key: `scan_${tag}`, label: `Scan ${tag}`, integrationId: dsSource.row.id, relation: DS_RELATION })
+    if (!dsMade.ok) throw new Error('dataset fixture')
+    const dsId = dsMade.dataset.id
     return {
+      'datasets.list': () => datasets.list(director),
+      'datasets.get': () => datasets.get(director, dsId),
+      'datasets.create': () => datasets.create(director, boss, { key: `scan_new_${tag}`, label: 'Scan new', integrationId: dsSource.row.id, relation: DS_RELATION }),
+      'datasets.update': () => datasets.update(director, boss, dsId, { label: `Scan renamed ${tag}` }),
+      'datasets.remove': async () => {
+        const gone = await datasets.create(director, boss, { key: `scan_gone_${tag}`, label: 'Scan gone', integrationId: dsSource.row.id, relation: DS_RELATION })
+        if (!gone.ok) throw new Error('dataset fixture')
+        return datasets.remove(director, boss, gone.dataset.id)
+      },
+      'datasets.updateFields': async () => (await datasets.syncFields(director, boss, dsId), datasets.updateFields(director, boss, dsId, [{ column: 'region', listed: true }])),
+      'datasets.syncFields': () => datasets.syncFields(director, boss, dsId),
+      'datasets.catalogue': () => datasets.catalogue(admin),
+      'datasets.catalogueFor': () => datasets.catalogueFor(director, dsId),
       'integrations.list': () => integrations.list(admin),
       'integrations.save': () => integrations.save(admin, me, source(`Scan new ${tag}`)),
       'integrations.remove': () => integrations.remove(admin, me, doomed.row.id),

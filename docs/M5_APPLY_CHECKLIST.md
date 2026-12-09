@@ -1,4 +1,4 @@
-# M5 Apply Checklist (migrations 003b and 004 to 012)
+# M5 Apply Checklist (migrations 003b and 004 to 013)
 
 **Where things run (ruling 2026-11-27):** the portal's tables live in `omnimetrics_portal` (owner `portal_owner`); `jaysnet_data` is an external source and receives only 004. **Follow section 0A**; sections 1 to 4 are the reference for each file. Earlier versions of this checklist, which applied everything to `jaysnet_data` as `jaysnet_admin`, are superseded.
 
@@ -10,7 +10,7 @@ The same order as section 0A (step numbers in brackets).
 2. **Database** `omnimetrics_portal` and `portal_owner`, **001**, copy of the legacy tables (0A steps 3 to 5).
 3. **003**, **003b** (0A steps 6, 7).
 4. **005, 006, 007, 008**, then **009, ONCE**, before any login is created by the portal; then set the director (0A step 8).
-5. **010** (with the M5 app release, section 3), then **011**, then **012** (0A step 9).
+5. **010** (with the M5 app release, section 3), then **011**, then **012**, then **013** (0A step 9).
 6. **004**, in the external database `jaysnet_data` (0A step 10). It is independent of every other file; it is placed here so there is one order to follow.
 7. App env, restart the portal, sign in (0A step 11).
 8. Only then set **`SESSION_VERSION=1`** (section 9) and restart the portal.
@@ -32,9 +32,10 @@ Each is one transaction. Run with `-v ON_ERROR_STOP=1` (do NOT use `-1`; the fil
 | 009 `audit_backfill` | `portal_owner` | audit columns, WorldRisk backfill |
 | 010 `rls_grants` | `portal_owner` | RLS + grants to `portal_app` and `portal_platform`, credential function (apply WITH the M5 app release) |
 | 011 `seed_managed_sources` | `postgres` (bypasses RLS; the file refuses anyone else) | global host `localhost:5432` + one managed `env:` integration per org (no credential) |
+| 013 `dataset_rules` | `portal_owner`, after 010 and 011 (its pre-conditions check 010's grants) | `app_datasets` gains `scope_column`, `row_rules` (JSONB array, at most 20), `stored_timezone`, `synced_at`; `app_dataset_fields` gains `listed` (new rows default to NOT listed), `source_type`, `missing`, and the type CHECK also allows `array` and `unsupported` (an unsupported column can never be listed). No grants issued (010's table-level grants already cover the columns). `base_filter_ref` stays and is UNUSED. |
 | 012 `session_version` | `portal_owner` | `app_users.token_version` + column UPDATE grant for `portal_app` (ending sessions; used only with `SESSION_VERSION=1`) |
 
-Apply order: the "Cut-over order" above. Rollback: 012 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 003b (004's rollback is independent too).
+Apply order: the "Cut-over order" above. Rollback: 013 → 012 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 003b (004's rollback is independent too).
 **Passwords are never in a file.** 003b and 004 create the roles with LOGIN and no password; Jay sets each one by hand with `\password` (section 1). A role without a password cannot log in (scram/md5).
 005 to 009 are safe for the CURRENT app (additive; legacy `app_users.role` and the old reads still work). 010 changes behaviour for it (see "010 cut-over").
 
@@ -62,7 +63,7 @@ Apply order: the "Cut-over order" above. Rollback: 012 → 011 → 010 → 009 �
 7. **Time-zone decision for 004** (R6 relevant): run the two queries in the 004 header (Grafana's effective timezone; stored zone of `row_modified_at`). Edit the two `ALTER ROLE ... SET timezone` lines if the answer is not `Africa/Johannesburg`. Record the outcome in `docs/DECISIONS.md` if any number can change.
 8. **Passwords** for the three new roles (`portal_reader_wr`, `portal_reader_adars`, `portal_platform`) generated with `openssl rand -base64 32` and kept in your password manager. They go only into `\password` (section 1) and then into `.env` (`DATABASE_URL_READONLY_WR`, `DATABASE_URL_READONLY_ADARS`, `DATABASE_URL_PLATFORM`). Nothing is typed into a file or onto a command line. The real `003_*.sql` / `004_*.sql` copies stay git-ignored (`.gitignore` lines kept).
 9. **Env list for the M5 release** (`.env`, outside git): `DATABASE_URL` (portal_app, `omnimetrics_portal`), `DATABASE_URL_PLATFORM` (portal_platform, `omnimetrics_portal`; used ONLY by `withPlatform()`, never given to any other code path), `DATABASE_URL_READONLY_WR`, `DATABASE_URL_READONLY_ADARS` (`jaysnet_data`), `INTEGRATION_KEYS`. The only `env:` credential sources the schema accepts are `env:DATABASE_URL_READONLY_<NAME>`.
-10. **Test database green first**: `db/test/setup_test_db.sql.example` applied, 001 and 005 to 012 applied there (`sudo bash db/test/rebuild_portal_test.sh.example` does all of it, section 8), and `db/test/smoke_m5.sql.example` run once as `portal_test_app` and once as `portal_test_platform` with `0 FAILED, 0 skipped` (section 6). Do not start section 1 before this.
+10. **Test database green first**: `db/test/setup_test_db.sql.example` applied, 001 and 005 to 013 applied there (`sudo bash db/test/rebuild_portal_test.sh.example` does all of it, section 8), and `db/test/smoke_m5.sql.example` run once as `portal_test_app` and once as `portal_test_platform` with `0 FAILED, 0 skipped` (section 6). Do not start section 1 before this.
 11. **Row snapshot**: 0A step 5 compares the portal rows. The users/projects counts there are the expected membership and project-row counts after 009: ______ / ______.
 12. **Note `INTEGRATION_KEYS`** is NOT needed for these files (no credential is stored). It is needed when the app is released with `PORTAL_DATA=pg`: generate and back it up first (section 10).
 
@@ -148,11 +149,12 @@ done
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -c "UPDATE app_users SET is_platform_admin = true WHERE username = 'Jay'"
 ```
 
-**9. 010, 011, 012:**
+**9. 010, 011, 012, 013:**
 ```bash
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/010_rls_grants.sql.example
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/011_seed_managed_sources.sql.example
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.sql.example
+psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
 ```
 Then the checks of section 2 against `omnimetrics_portal`.
 
@@ -189,6 +191,8 @@ psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform 
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/011_seed_managed_sources.sql.example
 # 012 (portal_owner), after 010. Then the checks in section 2, and only then SESSION_VERSION=1 (section 9):
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.sql.example
+# 013 (portal_owner), after 010 and 011 (stage 4b: dataset rules and field listing; needed by the datasets screen). Its own checks are in its header:
+psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
 # 004 (postgres, in the EXTERNAL database: the only change to it). Copy, edit the timezone lines only if pre-flight 7 says so, then:
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d jaysnet_data -f db/migrations/004_portal_reader_roles.sql
 ```
@@ -358,7 +362,11 @@ Then run the behavioural smoke test again against the real roles' semantics in p
 
 This undoes single migrations inside `omnimetrics_portal`. To go back to the old database altogether, use the rollback in section 0A.
 
-**012 first, and only after `SESSION_VERSION` is unset and the portal restarted** (with the flag on and no column, every signed-in request answers 503):
+**013 first** (it drops the new columns, so rules and listing choices are lost; restoring the old type CHECK fails while any `array` or `unsupported` field row exists: delete those rows first):
+```bash
+psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.down.sql.example
+```
+**Then 012, only after `SESSION_VERSION` is unset and the portal restarted** (with the flag on and no column, every signed-in request answers 503):
 ```bash
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.down.sql.example
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/011_seed_managed_sources.down.sql.example   # next; deletes the 2 managed integrations (+ datasets on them) and the global localhost host
@@ -390,18 +398,18 @@ Re-run 011: both NOTICEs read `inserted 0`. As `portal_app` (psql, inside a tran
 - Remove the throwaway pieces when done if wanted: `sudo -u postgres psql -d postgres -v teardown=1 -f db/test/setup_test_db.sql` (drops `portal_test` and the three test roles only).
 - Not in 005 to 010 (separate later files): `app_totp_secrets`, dropping legacy `app_users.role`, and the first two named datasets.
 
-## 6. Smoke test in the throwaway database (BEFORE section 1, and again after any edit to 006/007/010/012)
+## 6. Smoke test in the throwaway database (BEFORE section 1, and again after any edit to 006/007/010/012/013)
 
 `portal_test` only; never `jaysnet_data`. The file refuses to run elsewhere, runs inside one transaction and always ends with `ROLLBACK`.
 ```bash
-# first: sudo bash db/test/rebuild_portal_test.sh.example   (001, 005-012, fresh passwords). Then, from the repository root:
+# first: sudo bash db/test/rebuild_portal_test.sh.example   (001, 005-013, fresh passwords). Then, from the repository root:
 for who in APP PLATFORM; do
   psql -q -v ON_ERROR_STOP=1 "$(grep "^TEST_DATABASE_URL_$who=" apps/web/.env.test | cut -d= -f2-)" -f db/test/smoke_m5.sql.example 2>&1 | grep -E 'FAIL|SKIP|passed'
 done
 ```
 011 (applied by the rebuild script) is the only way to create an `env:` row, and tests 535 to 538 (UPDATE and DELETE of an env: row touch 0 rows; other org cannot touch it) use it. Without it they print `SKIP`.
 New in this version, all as `portal_test_app`: 250 to 252 (INSERT, UPDATE, DELETE on `app_allowed_hosts` refused by privilege), 535 to 538 (env: row), 131 (no org-owned host rows without context; the global `localhost` row is readable by design); 412 now uses `RETURNING id` (a constant RETURNING does not trigger the SELECT policy).
-Tests 540 to 547 and 771 are the 012 checks (column, default, grants, a bump). Expected: one line each, `smoke_m5 (portal_test_app): N passed, 0 FAILED, 0 skipped` and `smoke_m5 (portal_test_platform): N passed, 0 FAILED, 0 skipped`; no line starting `FAIL` or `SKIP`. Any FAIL line names the test number, what was expected and what happened: stop, do not apply to the real databases, send the output back.
+Tests 540 to 547 and 771 are the 012 checks (column, default, grants, a bump). Tests 550 to 561 and 772 are the 013 checks (columns and defaults, the 20-rule and identifier CHECKs, unsupported columns never listed, the composite foreign key, grants). Expected: one line each, `smoke_m5 (portal_test_app): N passed, 0 FAILED, 0 skipped` and `smoke_m5 (portal_test_platform): N passed, 0 FAILED, 0 skipped`; no line starting `FAIL` or `SKIP`. Any FAIL line names the test number, what was expected and what happened: stop, do not apply to the real databases, send the output back.
 
 ## 7. Open points (decide before the M5 release)
 
@@ -418,7 +426,7 @@ Needs `apps/web/.env.test` (git-ignored) with `TEST_DATABASE_URL_APP` and `TEST_
 
 ```bash
 cd /opt/omnimetrics-portal
-sudo bash db/test/rebuild_portal_test.sh.example   # drops and recreates portal_test (001, 005-012), new passwords into .env.test
+sudo bash db/test/rebuild_portal_test.sh.example   # drops and recreates portal_test (001, 005-013), new passwords into .env.test
                                                    # must end with "ready for pnpm test:db"
 pnpm test:db                                       # pg repositories: contract, isolation matrix, grants, context, session version
 pnpm test                                          # unit tests (no database)

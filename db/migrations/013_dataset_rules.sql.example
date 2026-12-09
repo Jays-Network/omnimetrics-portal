@@ -1,0 +1,148 @@
+-- 013_dataset_rules.sql.example
+-- Dataset rules and field listing, as DATA (Jay's ruling, 2026-11-27: the platform is generic, no rule of any
+-- one source is code). NOT APPLIED BY CLAUDE; no app code reads these columns until the stage 4b release.
+--
+-- RUN AS:  portal_owner (owner_role, the table owner), in the portal database omnimetrics_portal.
+--          After 010 and 011 (cut-over order: ... 010, 011, 012, 013; 013 does not need 012).
+--   psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
+--   Optional: -v app_role=<role>        (default portal_app; the test database uses portal_test_app)
+--             -v platform_role=<role>   (default portal_platform; portal_test_platform)
+-- Rollback: 013_dataset_rules.down.sql.example (roll it back BEFORE 010's rollback)
+--
+-- app_datasets gets (the three the stage asked for, plus one read-only fact):
+--   scope_column     TEXT NULL     one column name, or none. A dataset without it is runnable by organisation
+--                                  admins and the director only (a later stage may widen this; DECISIONS).
+--   row_rules        JSONB         an ARRAY of at most 20 rules {column, op, values, ci}. DATA ONLY: no SQL text is
+--                                  stored here and none is accepted. The shape of each rule, and that every column
+--                                  is a LISTED text field of the dataset, is checked by the app on save (Zod and
+--                                  the repository); the database checks only that it is an array of at most 20.
+--   stored_timezone  TEXT          IANA zone the source stores its timestamps in. Valid zone names are checked by
+--                                  the app (Intl.supportedValuesOf); the database checks the length (1 to 64).
+--   synced_at        TIMESTAMPTZ   when "Sync fields" last read the column list (display only).
+-- app_datasets.base_filter_ref STAYS IN THE TABLE BUT IS UNUSED BY THE APP. It was the id of a base filter kept in
+-- code (PLAN_DATA section 4, now superseded). Nothing writes or reads it; it is left so that no column is
+-- dropped from a final migration (007). A later migration may remove it.
+--
+-- app_dataset_fields gets what "a proposed column that the director chooses to list" needs:
+--   listed       BOOLEAN   only listed columns exist for anyone but the director's own field table. Rows that exist
+--                          when this file runs stay listed (they were the allowlist under 007); every NEW row
+--                          defaults to NOT listed (sync proposes, the director chooses).
+--   source_type  TEXT NULL the type the source reported at the last sync (NULL = never synced).
+--   missing      BOOLEAN   the column was not in the source at the last sync.
+--   type         widened: + 'array' and 'unsupported'. Mapping: uuid is text; any array type is 'array' (treated
+--                          like json: never selectable, filterable or groupable); anything else the app does not
+--                          know is 'unsupported' and CANNOT be listed (CHECK below).
+--   "Source changed" is derived, not stored: a LISTED field that is missing, or whose source_type differs from type.
+--
+-- GRANTS: none are needed and none are issued. 010 gives portal_app table-level SELECT/INSERT/UPDATE/DELETE on both
+-- tables, which covers columns added later (the integrations table is the one with column-level grants), and
+-- portal_platform nothing at all. The block at the end ASSERTS exactly that and aborts the file otherwise.
+-- RLS is untouched (the tenant_isolation policies cover every column).
+--
+-- CHECKS AFTER RUNNING:
+--   SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+--     WHERE table_name = 'app_datasets' AND column_name IN ('scope_column','row_rules','stored_timezone','synced_at') ORDER BY 1;
+--     -- row_rules jsonb NO '[]'::jsonb | scope_column text YES | stored_timezone text NO 'UTC'::text | synced_at timestamptz YES
+--   SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+--     WHERE table_name = 'app_dataset_fields' AND column_name IN ('listed','source_type','missing') ORDER BY 1;
+--     -- listed boolean NO false | missing boolean NO false | source_type text YES
+--   SELECT conname FROM pg_constraint WHERE conrelid IN ('app_datasets'::regclass, 'app_dataset_fields'::regclass) AND conname ~ '(rules|scope|timezone|listed|source_type|type)_check$' ORDER BY 1;
+--   BEGIN; INSERT INTO app_datasets (org_id,integration_id,key,label,relation,row_rules)
+--     SELECT org_id,id,'x','x','t','{}' FROM app_integrations LIMIT 1; ROLLBACK;     -- ERROR (check), as a role with context
+
+\if :{?app_role}
+\else
+    \set app_role portal_app
+\endif
+\if :{?platform_role}
+\else
+    \set platform_role portal_platform
+\endif
+
+BEGIN;
+
+SELECT set_config('app.migr_role', :'app_role', true),
+       set_config('app.migr_platform_role', :'platform_role', true);
+
+-- pre-conditions: 007 tables and 010 (RLS and grants) are applied
+DO $$
+DECLARE r text := current_setting('app.migr_role');
+BEGIN
+    IF to_regclass('app_datasets') IS NULL OR to_regclass('app_dataset_fields') IS NULL THEN
+        RAISE EXCEPTION '013: apply 007 first (app_datasets / app_dataset_fields are missing)';
+    END IF;
+    IF to_regprocedure('app_is_platform()') IS NULL OR NOT has_table_privilege(r, 'app_datasets', 'INSERT') THEN
+        RAISE EXCEPTION '013: apply 010 first (% must hold the table grants on app_datasets)', r;
+    END IF;
+END $$;
+
+-- ---- app_datasets ---------------------------------------------------------------------------------------
+ALTER TABLE app_datasets
+    ADD COLUMN scope_column    TEXT,
+    ADD COLUMN row_rules       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN stored_timezone TEXT NOT NULL DEFAULT 'UTC',
+    ADD COLUMN synced_at       TIMESTAMPTZ,
+    ADD CONSTRAINT app_datasets_scope_column_check
+        CHECK (scope_column IS NULL OR scope_column ~ '^[A-Za-z_][A-Za-z0-9_]{0,62}$'),
+    -- jsonb_typeof = 'array' AND jsonb_array_length <= 20; the CASE keeps jsonb_array_length away from non-arrays
+    ADD CONSTRAINT app_datasets_row_rules_check
+        CHECK (CASE WHEN jsonb_typeof(row_rules) = 'array' THEN jsonb_array_length(row_rules) <= 20 ELSE false END),
+    ADD CONSTRAINT app_datasets_timezone_check
+        CHECK (length(stored_timezone) BETWEEN 1 AND 64);
+
+-- ---- app_dataset_fields ---------------------------------------------------------------------------------
+-- DEFAULT true first, so that rows that already exist stay listed; then the default for new rows is false.
+ALTER TABLE app_dataset_fields
+    ADD COLUMN listed      BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN source_type TEXT,
+    ADD COLUMN missing     BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE app_dataset_fields ALTER COLUMN listed SET DEFAULT false;
+
+ALTER TABLE app_dataset_fields DROP CONSTRAINT app_dataset_fields_type_check;
+ALTER TABLE app_dataset_fields
+    ADD CONSTRAINT app_dataset_fields_type_check
+        CHECK (type IN ('text', 'number', 'boolean', 'date', 'timestamp', 'json', 'array', 'unsupported')),
+    ADD CONSTRAINT app_dataset_fields_source_type_check
+        CHECK (source_type IS NULL OR source_type IN ('text', 'number', 'boolean', 'date', 'timestamp', 'json', 'array', 'unsupported')),
+    ADD CONSTRAINT app_dataset_fields_listed_check
+        CHECK (NOT listed OR type <> 'unsupported');
+
+-- ---- assertions: the grants of 010 are exactly what the repository needs ----------------------------------
+DO $$
+DECLARE
+    r text := current_setting('app.migr_role');
+    p text := current_setting('app.migr_platform_role');
+    c text;
+    bad text;
+BEGIN
+    FOREACH c IN ARRAY ARRAY['scope_column', 'row_rules', 'stored_timezone', 'synced_at', 'base_filter_ref'] LOOP
+        IF NOT (has_column_privilege(r, 'app_datasets', c, 'SELECT') AND has_column_privilege(r, 'app_datasets', c, 'INSERT')
+                AND has_column_privilege(r, 'app_datasets', c, 'UPDATE')) THEN
+            RAISE EXCEPTION '013: % cannot read, insert and update app_datasets.%', r, c;
+        END IF;
+    END LOOP;
+    FOREACH c IN ARRAY ARRAY['listed', 'source_type', 'missing', 'type', 'label', 'aggregatable', 'position', 'hidden_roles'] LOOP
+        IF NOT (has_column_privilege(r, 'app_dataset_fields', c, 'SELECT') AND has_column_privilege(r, 'app_dataset_fields', c, 'INSERT')
+                AND has_column_privilege(r, 'app_dataset_fields', c, 'UPDATE')) THEN
+            RAISE EXCEPTION '013: % cannot read, insert and update app_dataset_fields.%', r, c;
+        END IF;
+    END LOOP;
+    IF NOT (has_table_privilege(r, 'app_datasets', 'DELETE') AND has_table_privilege(r, 'app_dataset_fields', 'DELETE')) THEN
+        RAISE EXCEPTION '013: % cannot DELETE datasets or fields', r;
+    END IF;
+    IF has_table_privilege(r, 'app_datasets', 'TRUNCATE') OR has_table_privilege(r, 'app_dataset_fields', 'TRUNCATE') THEN
+        RAISE EXCEPTION '013: % can TRUNCATE datasets or fields', r;
+    END IF;
+    -- the platform role (the director's connection) holds nothing on either table
+    IF has_table_privilege(p, 'app_datasets', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(p, 'app_datasets', 'SELECT,INSERT,UPDATE,REFERENCES')
+       OR has_table_privilege(p, 'app_dataset_fields', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       OR has_any_column_privilege(p, 'app_dataset_fields', 'SELECT,INSERT,UPDATE,REFERENCES') THEN
+        RAISE EXCEPTION '013: % holds a privilege on app_datasets or app_dataset_fields', p;
+    END IF;
+    SELECT string_agg(relname, ',') INTO bad FROM pg_class
+      WHERE relname IN ('app_datasets', 'app_dataset_fields') AND NOT (relrowsecurity AND relforcerowsecurity);
+    IF bad IS NOT NULL THEN RAISE EXCEPTION '013: RLS is not enabled and forced on: %', bad; END IF;
+END $$;
+
+COMMIT;

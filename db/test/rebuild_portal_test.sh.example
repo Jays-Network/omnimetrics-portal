@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # rebuild_portal_test.sh.example
-# Tears down and recreates the THROWAWAY database portal_test with migrations 001 and 005-012 and leaves it
+# Tears down and recreates the THROWAWAY database portal_test with migrations 001 and 005-013 and leaves it
 # READY for pnpm test:db (docs/M5_APPLY_CHECKLIST.md sections 6 and 8). Never touches jaysnet_data or the
 # real roles.
 #
@@ -67,6 +67,8 @@ echo "== 012 (token_version; after 010, as portal_test_owner)"
 as_owner -v app_role=portal_test_app -v platform_role=portal_test_platform -f db/migrations/012_session_version.sql.example
 echo "== 011 (as postgres)"
 as_postgres -d "$DB" -f db/migrations/011_seed_managed_sources.sql.example
+echo "== 013 (dataset rules, field listing; after 010 and 011, as portal_test_owner)"
+as_owner -v app_role=portal_test_app -v platform_role=portal_test_platform -f db/migrations/013_dataset_rules.sql.example
 
 echo "== platform administrator for pnpm test:db (only postgres can set the flag; '!' is not a hash, so no login)"
 as_postgres -d "$DB" -c "INSERT INTO app_users (username, email, hashed_password, role, is_platform_admin)

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { PanelSpecSchema, defaultSpec, getPanelType, type PanelSpec } from '@/lib/panels/registry'
 import type { BlockKind } from '@/lib/panels/types'
 import { DashSettingsSchema, defaultSettings, type DashSettings } from './settings'
-import { FN_FIELD, OPS_FOR, fieldById, type FilterOp, type Grain, type MeasureFn } from './fields'
+import { FN_FIELD, OPS_FOR, fieldById, type FieldDef, type FieldLookup, type FilterOp, type Grain, type MeasureFn } from './fields'
 
 // Pure builder model (M3, mock). No React, no I/O: blocks <-> typed spec, grid layout rules,
 // undo history and append-only versions. The UI and the tests both go through this file.
@@ -373,9 +373,9 @@ const MAX: Record<BlockKindId, number> = { chart: 1, filter: 20, groupBy: 2, mea
 
 const isArrayOp = (op: FilterOp) => op === 'in' || op === 'between'
 
-function filterValueOut(b: Extract<Block, { kind: 'filter' }>): string | number | string[] {
+function filterValueOut(b: Extract<Block, { kind: 'filter' }>, lookup: FieldLookup): string | number | string[] {
   if (isArrayOp(b.op)) return b.value.split(',').map((s) => s.trim()).filter(Boolean)
-  const f = fieldById(b.field)
+  const f = lookup(b.field)
   if (f?.type === 'number' && b.value.trim() !== '' && Number.isFinite(Number(b.value))) return Number(b.value)
   return b.value
 }
@@ -392,12 +392,12 @@ export function specToBlocks(spec: PanelSpec): Block[] {
 }
 
 /** Why a block cannot be used as it stands (shown on the block; the block is left out of the spec until fixed). */
-export function blockIssue(b: Block, all: Block[]): string | null {
+export function blockIssue(b: Block, all: Block[], lookup: FieldLookup = fieldById): string | null {
   switch (b.kind) {
     case 'chart':
       return getPanelType(b.chart) ? null : 'Unknown chart type'
     case 'filter': {
-      const f = fieldById(b.field)
+      const f = lookup(b.field)
       if (!f) return 'Pick a field'
       if (!OPS_FOR[f.type].includes(b.op)) return `"${f.label}" cannot use that comparison`
       if (b.value.trim() === '') return 'Enter a value'
@@ -406,30 +406,30 @@ export function blockIssue(b: Block, all: Block[]): string | null {
       return null
     }
     case 'groupBy': {
-      const f = fieldById(b.field)
+      const f = lookup(b.field)
       if (!f) return 'Pick a field'
-      if (b.grain && f.type !== 'date') return 'Only a date can be grouped by hour, day, week or month'
+      if (b.grain && f.type !== 'date' && f.type !== 'timestamp') return 'Only a date can be grouped by hour, day, week or month'
       if (all.some((o) => o.kind === 'groupBy' && o.id !== b.id && o.field === b.field)) return 'Already grouped by this field'
       return null
     }
     case 'measure': {
       const need = FN_FIELD[b.fn]
       if (need === null) return b.field ? 'Count takes no field' : null
-      const f = b.field ? fieldById(b.field) : undefined
+      const f = b.field ? lookup(b.field) : undefined
       if (!f) return 'Pick a field'
       return need.includes(f.type) ? null : `${f.label} is ${f.type === 'text' ? 'text' : f.type}: this measure needs ${need.join(' or ')}`
     }
     case 'sort':
-      return fieldById(b.field) ? null : 'Pick a field'
+      return lookup(b.field) ? null : 'Pick a field'
     case 'limit':
       return Number.isInteger(b.n) && b.n >= 1 && b.n <= 1000 ? null : 'Enter a whole number from 1 to 1000'
   }
 }
 
-export const blockIssues = (blocks: Block[]): Record<string, string> => {
+export const blockIssues = (blocks: Block[], lookup: FieldLookup = fieldById): Record<string, string> => {
   const m: Record<string, string> = {}
   for (const b of blocks) {
-    const i = blockIssue(b, blocks)
+    const i = blockIssue(b, blocks, lookup)
     if (i) m[b.id] = i
   }
   return m
@@ -448,13 +448,17 @@ export function canAddBlock(chartId: string, blocks: Block[], kind: BlockKindId)
   return null
 }
 
-/** A new block with valid defaults for its kind. */
-export function newBlock(kind: Exclude<BlockKindId, 'chart'>, id: string): Block {
+/**
+ * A new block with valid defaults for its kind. With no `fields` it keeps the fallback names (tests, mock screens); with the
+ * panel's catalogue it starts on that dataset's first suitable field, or on none ("Pick a field") when there is none.
+ */
+export function newBlock(kind: Exclude<BlockKindId, 'chart'>, id: string, fields?: readonly FieldDef[]): Block {
+  const first = (types: readonly string[], fallback: string) => (fields ? (fields.find((f) => types.includes(f.type))?.id ?? '') : fallback)
   switch (kind) {
-    case 'filter': return { id, kind, field: 'country', op: 'eq', value: '' }
-    case 'groupBy': return { id, kind, field: 'unit_group' }
+    case 'filter': return { id, kind, field: first(['text'], 'country'), op: 'eq', value: '' }
+    case 'groupBy': return { id, kind, field: first(['text'], 'unit_group') }
     case 'measure': return { id, kind, fn: 'count' }
-    case 'sort': return { id, kind, field: 'trips', dir: 'desc' }
+    case 'sort': return { id, kind, field: first(['number'], 'trips'), dir: 'desc' }
     case 'limit': return { id, kind, n: 10 }
   }
 }
@@ -482,12 +486,12 @@ export function reorderBlocks(blocks: Block[], from: number, to: number): Block[
  * working with the valid part); blocks the chart type does not accept are dropped;
  * changing the chart type resets that type's options. The result always passes PanelSpecSchema.
  */
-export function blocksToSpec(base: PanelSpec, blocks: Block[]): PanelSpec {
+export function blocksToSpec(base: PanelSpec, blocks: Block[], lookup: FieldLookup = fieldById): PanelSpec {
   const chartBlock = blocks.find((b): b is Extract<Block, { kind: 'chart' }> => b.kind === 'chart')
   const chart = chartBlock && getPanelType(chartBlock.chart) ? chartBlock.chart : base.chart
   const t = getPanelType(chart)!
-  const ok = blocks.filter((b) => !blockIssue(b, blocks) && (b.kind === 'chart' || t.blocks.includes(b.kind)))
-  const filters = ok.filter((b): b is Extract<Block, { kind: 'filter' }> => b.kind === 'filter').slice(0, MAX.filter).map((b) => ({ field: b.field, op: b.op, value: filterValueOut(b) }))
+  const ok = blocks.filter((b) => !blockIssue(b, blocks, lookup) && (b.kind === 'chart' || t.blocks.includes(b.kind)))
+  const filters = ok.filter((b): b is Extract<Block, { kind: 'filter' }> => b.kind === 'filter').slice(0, MAX.filter).map((b) => ({ field: b.field, op: b.op, value: filterValueOut(b, lookup) }))
   const groupBy = ok.filter((b): b is Extract<Block, { kind: 'groupBy' }> => b.kind === 'groupBy').slice(0, MAX.groupBy).map((b) => (b.grain ? { field: b.field, grain: b.grain } : { field: b.field }))
   const m = ok.find((b): b is Extract<Block, { kind: 'measure' }> => b.kind === 'measure')
   const s = ok.find((b): b is Extract<Block, { kind: 'sort' }> => b.kind === 'sort')
@@ -497,7 +501,8 @@ export function blocksToSpec(base: PanelSpec, blocks: Block[]): PanelSpec {
     v: 1,
     chart,
     title: base.title,
-    dataset: changed ? t.dataset : base.dataset,
+    // A ready-made panel names its own dataset; a generic chart keeps the one the builder picked.
+    dataset: changed ? (t.dataset ?? (getPanelType(base.chart)?.dataset ? undefined : base.dataset)) : base.dataset,
     filters,
     groupBy,
     options: changed ? t.options.parse({}) : base.options,
@@ -509,12 +514,12 @@ export function blocksToSpec(base: PanelSpec, blocks: Block[]): PanelSpec {
 }
 
 /** Swap the chart-type block; incompatible blocks are removed and listed so the UI can say so. */
-export function changeChart(spec: PanelSpec, chart: string): { spec: PanelSpec; dropped: BlockKindId[] } {
+export function changeChart(spec: PanelSpec, chart: string, lookup: FieldLookup = fieldById): { spec: PanelSpec; dropped: BlockKindId[] } {
   const t = getPanelType(chart)
   if (!t || t.soon || !t.render) return { spec, dropped: [] }
   const before = specToBlocks(spec)
   const blocks = before.map((b) => (b.kind === 'chart' ? { ...b, chart } : b))
-  const next = blocksToSpec(spec, blocks)
+  const next = blocksToSpec(spec, blocks, lookup)
   const dropped = [...new Set(before.filter((b) => b.kind !== 'chart' && !t.blocks.includes(b.kind as BlockKind)).map((b) => b.kind))]
   return { spec: next, dropped }
 }
@@ -526,6 +531,8 @@ export function setPanelOption(spec: PanelSpec, key: 'unit' | 'color', value: st
   else options[key] = value
   return PanelSpecSchema.parse({ ...spec, options })
 }
+/** The dataset a generic panel reads (a key from the catalogue; '' clears it). */
+export const setPanelDataset = (spec: PanelSpec, key: string): PanelSpec => PanelSpecSchema.parse({ ...spec, dataset: key || undefined })
 export const setPanelTitle = (spec: PanelSpec, title: string): PanelSpec => PanelSpecSchema.parse({ ...spec, title: title.slice(0, 80) })
 
 /* ------------------------------------------------------------------ undo / redo */

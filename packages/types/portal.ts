@@ -11,7 +11,8 @@ export interface Org {
 /**
  * What the portal lets a user do inside one organisation. Presentation hint for
  * the shell; the server re-checks on every page and route (never trust the UI).
- * `terminal.run` is director (platform admin) only (R7).
+ * `terminal.run` is director (platform admin) only (R7). `datasets.manage` is director only too: the relation,
+ * the listed fields and the rules of a dataset decide what the organisation's users can see.
  */
 export type Capability =
   | 'dashboards.view'
@@ -25,6 +26,7 @@ export type Capability =
   | 'hosts.manage'
   | 'settings.system'
   | 'terminal.run'
+  | 'datasets.manage'
 
 const ORG_ADMIN: readonly Capability[] = [
   'dashboards.view',
@@ -40,7 +42,7 @@ const VIEWER: readonly Capability[] = ['dashboards.view', 'settings.view']
 
 /** Pure role to capability map. Platform admin = every org capability plus orgs.manage and terminal.run. */
 export function capabilitiesFor(role: Role, isPlatform: boolean): Capability[] {
-  if (isPlatform) return [...ORG_ADMIN, 'orgs.manage', 'hosts.manage', 'settings.system', 'terminal.run']
+  if (isPlatform) return [...ORG_ADMIN, 'orgs.manage', 'hosts.manage', 'settings.system', 'terminal.run', 'datasets.manage']
   if (role === 'admin') return [...ORG_ADMIN]
   if (role === 'builder') return [...BUILDER]
   return [...VIEWER]

@@ -11,3 +11,15 @@ export const MANAGED_NO_DELETE = 'The managed local database cannot be deleted.'
 export const HOST_LISTED = 'That host is already on the list.'
 export const hostInUse = (n: number) => `In use by ${n} integration${n === 1 ? '' : 's'}. Remove those first.`
 export const testsLimited = (seconds: number, perMinute: number, scope = '') => `Too many connection tests. Try again in ${seconds} seconds (limit: ${perMinute} per minute${scope}).`
+
+/** What a failed connection says, by category. The driver's own text is never shown. Shared by the test and by field sync. */
+export const CONNECTION_FAILURE = {
+  dns: 'The host name could not be resolved.',
+  refused: 'The server refused the connection.',
+  timeout: 'The connection timed out.',
+  tls: 'A secure connection could not be established.',
+  auth: 'The server refused the sign-in.',
+  not_allowed: 'This connection is not allowed (host, port or status).',
+  unsupported: 'Testing this kind of connection is not supported.',
+  other: 'Could not connect. Check the database and credentials.',
+} as const satisfies Record<string, string>

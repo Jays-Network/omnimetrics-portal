@@ -10,6 +10,7 @@ import { canEditDashboard } from '@/lib/builder/settings'
 import { normalizeSpec, type DashVersion } from '@/lib/builder/model'
 
 import * as admin from './admin'
+import { mockDatasets } from '@/lib/datasets/mock'
 
 // MOCK DATA: development only (see ../index.ts). Obviously fake, deterministic.
 /** `archived` is closed, like `suspended`. */
@@ -77,6 +78,7 @@ export const mockPortal: Portal = {
   accounts: admin.accounts,
   account: admin.account,
   settings: admin.settings,
+  datasets: mockDatasets,
   content: {
     async tree(ctx) {
       requireView(ctx)

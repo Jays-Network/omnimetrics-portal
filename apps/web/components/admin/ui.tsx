@@ -72,7 +72,7 @@ export function DataTable({ caption, head, children, className }: { caption: str
 }
 
 /** Right-hand drawer: dialog semantics, Esc closes, focus moves in and returns, scrolls inside itself. */
-export function Drawer({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export function Drawer({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const back = useRef<Element | null>(null)
   useEffect(() => {
@@ -91,7 +91,7 @@ export function Drawer({ title, onClose, children, footer }: { title: string; on
   }, [onClose])
   return (
     <div className="fixed inset-0 z-40 bg-black/50" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div ref={ref} role="dialog" aria-modal="true" aria-label={title} onKeyDown={key} className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col">
+      <div ref={ref} role="dialog" aria-modal="true" aria-label={title} onKeyDown={key} className={cn('absolute inset-y-0 right-0 flex w-full flex-col', wide ? 'max-w-4xl' : 'max-w-md')}>
         <GlassPanel tone={3} spotlight={false} sheen={false} className="fx-fill m-2 flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-brand-border px-4 py-2.5">

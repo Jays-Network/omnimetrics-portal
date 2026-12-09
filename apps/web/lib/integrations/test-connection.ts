@@ -132,8 +132,15 @@ export function envCredential(source: string, env: Record<string, string | undef
 interface Row { kind: string; host: string; port: number; database: string; ssl_mode: string; credential_source: string; status: string }
 interface Secret { cred_ciphertext: Buffer | null; cred_nonce: Buffer | null; cred_key_id: string | null; credential_source: string }
 
-/** Null when this organisation has no such integration. The connection is opened outside any app transaction. */
-export async function testConnection(ctx: OrgCtx, integrationId: string, connect: Connect = driver.connect): Promise<TestOutcome | null> {
+/** What every use of an integration needs first: the checked target, or the category it failed in. Null = no such integration here. */
+export type Prepared = { target: Target } | { fail: Category } | null
+
+/**
+ * The shared machinery of "test connection" and "sync fields": row, status and allowlist re-checked now, the secret read
+ * through app_integration_credentials() only, a stored credential decrypted (or an env: one read), the host resolved once
+ * and checked by the target guard. The connection itself is opened by the caller, outside any app transaction.
+ */
+export async function prepareTarget(ctx: OrgCtx, integrationId: string): Promise<Prepared> {
   const no = (category: Category) => ({ outcome: { ok: false as const, category } })
   const prepared = await withOrg(ctx, async (tx) => {
     const [row] = await tx<(Row & { id: string })[]>`
@@ -150,7 +157,7 @@ export async function testConnection(ctx: OrgCtx, integrationId: string, connect
     return { row, secret }
   })
   if (!prepared) return null
-  if ('outcome' in prepared) return prepared.outcome ?? null
+  if ('outcome' in prepared) return prepared.outcome ? { fail: prepared.outcome.category } : null
 
   const { row, secret } = prepared
   // Stored rows only: managed rows are the ones that may point at this machine, and no org admin can change them.
@@ -158,10 +165,10 @@ export async function testConnection(ctx: OrgCtx, integrationId: string, connect
   if (!row.credential_source.startsWith('env:')) {
     try {
       const resolved = await resolveTarget(row.host, { resolve: driver.resolve })
-      if (!resolved.ok) return { ok: false, category: 'not_allowed' }
+      if (!resolved.ok) return { fail: 'not_allowed' }
       address = resolved.address
     } catch (error) {
-      return { ok: false, category: categorise(error, row.ssl_mode) }
+      return { fail: categorise(error, row.ssl_mode) }
     }
   }
   let credential: StoredCredential | null = null
@@ -177,6 +184,14 @@ export async function testConnection(ctx: OrgCtx, integrationId: string, connect
       console.error(`integrations: the stored credential of integration ${row.id} could not be decrypted`)
     }
   }
-  if (!credential) return { ok: false, category: 'other' }
-  return probe({ host: row.host, port: row.port, database: row.database, sslMode: row.ssl_mode, ...credential, ...(address ? { address } : {}) }, connect)
+  if (!credential) return { fail: 'other' }
+  return { target: { host: row.host, port: row.port, database: row.database, sslMode: row.ssl_mode, ...credential, ...(address ? { address } : {}) } }
+}
+
+/** Null when this organisation has no such integration. The connection is opened outside any app transaction. */
+export async function testConnection(ctx: OrgCtx, integrationId: string, connect: Connect = driver.connect): Promise<TestOutcome | null> {
+  const prepared = await prepareTarget(ctx, integrationId)
+  if (!prepared) return null
+  if ('fail' in prepared) return { ok: false, category: prepared.fail }
+  return probe(prepared.target, connect)
 }
