@@ -129,3 +129,5 @@ Rulings recorded: R7 (SQL terminal is director-only; CLAUDE.md hard rule updated
   - 013 (+ down), `rebuild_portal_test.sh.example`, `smoke_m5.sql.example`, M5_APPLY_CHECKLIST, DECISIONS, PLAN_DATA updated.
   - Tests: `pnpm test` 486 (was 488). `pnpm test:db` and the smoke test NOT run by Claude (need the rebuild first). Removed or changed tests are listed in the stage report.
   - Next stage (not built): roles (admin/user), sub-accounts, permissions; then the compiler and executor.
+
+- **M5 stage 5a (2026-12-09): DESIGN ONLY, accounts, roles (admin/user) and permissions.** `docs/PLAN_ACCOUNTS.md` written for Jay's review; no code, no migration, nothing applied, nothing committed. Proposes migrations 014 (roles), 015 (sub-accounts), 016 (host requests) and stages 5b to 5g; 7 open questions (section J) wait for Jay.
