@@ -189,3 +189,13 @@ These override PLAN_DATA and S1 to S16 where they differ. S1 and S7 to S16 still
 - **T5.** The future executor (4c) applies ONLY the filters of the saved dashboard spec, plus the always-on server-side limits (allowed columns of the catalogue, statement timeout, row limit). Nothing is added from the dataset.
 - **T6.** Not in this stage: roles (admin/builder/viewer to admin/user), sub-accounts, permissions, memberships, grants, the compiler, the executor. Role names in `hiddenRoles` are unchanged.
 - **T7.** Tests removed or reduced with the features they covered are listed in docs/PROGRESS.md.
+
+## M5 stage 5a-final decisions (2026-12-09; Jay's rulings; design only, nothing built or applied; no tracking number changes)
+Full design in docs/PLAN_ACCOUNTS.md (sections J and K).
+- **U1.** A User may hold an "as Admin" (edit) grant on one file or folder: edit there and below only; no granting, no users, connections or datasets.
+- **U2.** A top-account Admin may create sub-accounts (cap 25 per top, audited). One level only.
+- **U3.** Suspending or archiving a top account closes its sub-accounts.
+- **U4.** Self-service connection = public host + TLS required (`require` or stronger) + a port allowed by the integration KIND (each kind declares its own ports; no global port list). Anything else is a developer request. `require` encrypts but does not verify the other end; "verify certificate" is a later option.
+- **U5.** An existing login in a second account is developer-only, plus a top Admin may add people already in their own tree to another sub-account of that tree.
+- **U6.** On screen "Account" (code keeps org); today's "Accounts" tab becomes "Logins". The Admin area becomes the CMS ("Customer Management").
+- **U7.** `app_user_projects` stays until the data stage. The query compiler and executor (4c/4d) must NEVER read `app_user_projects` or `allowed_projects`; both are retired in the data stage. A combined audit log across sub-accounts is deferred.
