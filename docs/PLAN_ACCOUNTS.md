@@ -1,6 +1,6 @@
 # Plan: accounts, roles and permissions (M5 stage 5a, design only)
 
-Status: DECIDED by Jay 2026-12-09 (answers in section J; the CMS in section K and sections L to N, added after his rulings V1 to V6, are a design for his review). Written 2026-12-09. Nothing built, no migration written, nothing applied anywhere. Implements Jay's rulings of 2026-12-09 exactly (section 0). Supersedes the role and grant parts of PLAN_BUILDER section 3.1 and DECISIONS "M5 access rules" where they differ; DECISIONS holds U1 to U7 and V1 to V6 (R6: none of this changes a tracking number).
+Status: DECIDED by Jay 2026-12-09 (answers in section J; the CMS in section K and sections L to N, added after his rulings V1 to V6, are a design for his review). Written 2026-12-09. STAGE 5b CODE WRITTEN 2026-12-09 (roles Admin/User, grant levels view/edit, migration 014 + down, tests; not committed, no database test run by Claude; Jay runs them). Stages 5c and later: nothing built, no migration written, nothing applied anywhere. Implements Jay's rulings of 2026-12-09 exactly (section 0). Supersedes the role and grant parts of PLAN_BUILDER section 3.1 and DECISIONS "M5 access rules" where they differ; DECISIONS holds U1 to U7 and V1 to V6 (R6: none of this changes a tracking number).
 Words: **account** = what the code and database call an organisation (`app_orgs`, `orgId`); it stays the general word in code and on the Users and Access screens. In the CMS (V4): **Customer** = a top account, **Sub-account** = its child.
 
 ## 0. The rulings, in one place

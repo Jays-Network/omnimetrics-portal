@@ -8,7 +8,7 @@ import type { ContentNode } from '@omnimetrics/types'
 import { GlassPanel } from '@/components/fx/glass-panel'
 import { cn } from '@/lib/utils'
 import type { TreeActor } from '@/lib/portal/tree'
-import { canChangeNode, childrenOf, createError, descendantIds, depthOf, moveError, pathOf, uniqueName } from '@/lib/portal/tree'
+import { canChangeNode, childrenOf, createError, descendantIds, depthOf, isAdmin, moveError, pathOf, uniqueName } from '@/lib/portal/tree'
 import { useWorkspace } from './workspace'
 
 interface Row {
@@ -285,7 +285,8 @@ export function ContentTree() {
     }
   }
 
-  const canEdit = actor.capabilities.includes('dashboards.edit')
+  // Edit comes from being an Admin or from an edit grant (the server marks those nodes `canEdit`).
+  const canEdit = isAdmin(actor) || nodes.some((n) => n.canEdit === true)
   const createParent = focusNode ? (focusNode.kind === 'folder' ? focusNode.id : focusNode.parentId) : null
   const folderBlocked = canEdit ? createError(nodes, actor, 'folder', createParent) : 'You can view dashboards but not change them.'
   const dashBlocked = canEdit ? createError(nodes, actor, 'dashboard', createParent) : 'You can view dashboards but not change them.'

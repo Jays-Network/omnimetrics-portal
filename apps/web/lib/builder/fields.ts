@@ -9,7 +9,7 @@ export interface FieldDef {
   label: string
   type: FieldType
   /** Hidden for these roles (sensitive fields can be hidden per role). */
-  hiddenFor?: ('viewer' | 'builder')[]
+  hiddenFor?: 'user'[]
 }
 
 export const MOCK_FIELDS: FieldDef[] = [

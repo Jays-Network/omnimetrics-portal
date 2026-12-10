@@ -41,8 +41,8 @@ describe('pg portal fails closed where nothing is built yet', () => {
     const actor = { id: 'u', username: 'u' }
     for (const call of [
       pgPortal.organisations.list(forged), pgPortal.organisations.create(forged, actor, 'n'), pgPortal.organisations.update(forged, actor, 'i', {}),
-      pgPortal.users.list(forged), pgPortal.users.add(forged, actor, { username: 'abc', email: 'a@b.test', role: 'viewer' }),
-      pgPortal.users.link(forged, actor, { username: 'abc', role: 'viewer' }), pgPortal.users.update(forged, actor, 'i', {}),
+      pgPortal.users.list(forged), pgPortal.users.add(forged, actor, { username: 'abc', email: 'a@b.test', role: 'user' }),
+      pgPortal.users.link(forged, actor, { username: 'abc', role: 'user' }), pgPortal.users.update(forged, actor, 'i', {}),
       pgPortal.integrations.list(forged), pgPortal.integrations.remove(forged, actor, 'i'), pgPortal.integrations.test(forged, actor, 'i'),
       pgPortal.integrations.audit(forged), pgPortal.integrations.hosts.list(forged), pgPortal.integrations.hosts.remove(forged, actor, 'i'),
       pgPortal.accounts.resetPassword(forged, actor, 'i'), pgPortal.settings.get(forged, actor), pgPortal.settings.set(forged, actor, 'user', {}),

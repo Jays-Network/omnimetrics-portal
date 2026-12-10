@@ -15,7 +15,7 @@ import { DataTable, Drawer, Field, MockBanner, Pill, Status, api, btnCls, danger
 
 interface Data { datasets: DatasetRow[]; integrations: IntegrationOption[] }
 type Msg = { text: string; error?: boolean } | null
-const ROLE_LABEL: Record<RoleId, string> = { admin: 'Admins', builder: 'Builders', viewer: 'Viewers' }
+const ROLE_LABEL: Record<RoleId, string> = { admin: 'Admins', user: 'Users' }
 
 const slug = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'd_$1').slice(0, 40)
 const sameSet = (a: readonly string[], b: readonly string[]) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())

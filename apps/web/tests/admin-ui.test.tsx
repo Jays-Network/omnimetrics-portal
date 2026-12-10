@@ -29,10 +29,9 @@ describe('shell: new sections are fixed-viewport and gated by capability', () =>
     expect(isFixedPath('/dashboard/o/worldrisk/dashboards')).toBe(false)
     expect(isEditorPath('/dashboard/o/worldrisk/integrations')).toBe(false)
   })
-  it('builders and viewers get no Integrations or Admin tab; org admins and the director do', () => {
-    const visible = (role: 'admin' | 'builder' | 'viewer', platform = false) => NAV_TABS.filter((t) => capabilitiesFor(role, platform).includes(t.cap)).map((t) => t.key)
-    expect(visible('builder')).toEqual(['dashboards', 'settings'])
-    expect(visible('viewer')).toEqual(['dashboards', 'settings'])
+  it('Users get no Integrations or Admin tab; org admins and the director do', () => {
+    const visible = (role: 'admin' | 'user', platform = false) => NAV_TABS.filter((t) => capabilitiesFor(role, platform).includes(t.cap)).map((t) => t.key)
+    expect(visible('user')).toEqual(['dashboards', 'settings'])
     expect(visible('admin')).toEqual(['dashboards', 'integrations', 'admin', 'settings'])
     expect(visible('admin', true)).toEqual(['dashboards', 'integrations', 'admin', 'settings'])
   })

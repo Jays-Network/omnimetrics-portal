@@ -14,6 +14,12 @@ export interface ContentNode {
   name: string
   /** Order among siblings. */
   position: number
+  /**
+   * Server hint, present (true) only when the caller is NOT an Admin but holds an edit grant that covers this node
+   * (edit this node and what is below it, nothing else). Admins are implicit: the flag is absent. A hint for
+   * buttons only; every write is checked again on the server.
+   */
+  canEdit?: boolean
 }
 
 /** Every tree mutation. The server resolves ids inside the caller's organisation only. */
@@ -30,7 +36,8 @@ export type ContentResult =
   | { ok: true; nodes: ContentNode[]; createdId?: string; batchId?: string; deletedCount?: number }
   | { ok: false; code: ContentErrorCode; error: string }
 
-export type GrantAccess = 'view' | 'edit' | 'manage'
+/** "As User" = view, "As Admin" = edit. (`manage` was removed with migration 014: it never gave more than edit.) */
+export type GrantAccess = 'view' | 'edit'
 
 /** One row of the read-only Access panel. */
 export interface GrantRow {

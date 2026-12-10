@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { capabilitiesFor, MAX_TREE_DEPTH, type OrgAccess, type Role } from '@omnimetrics/types'
-import { applyOp, childrenOf, depthOf, toClient, type StoredNode } from '@/lib/portal/tree'
+import { applyOp, canChangeNode, childrenOf, createError, depthOf, mayEditNode, moveError, toClient, type StoredNode } from '@/lib/portal/tree'
 import { seedFor } from '@/lib/portal/mock/seed'
 import { pickDefaultOrg } from '@/lib/portal/org-pref'
 import { previewOptions, reduceAccess } from '@/lib/portal/preview'
@@ -13,8 +13,7 @@ const org = (slug: string, role: Role, isPlatform = false): OrgAccess => ({
   capabilities: capabilitiesFor(role, isPlatform),
 })
 const admin = org('worldrisk', 'admin')
-const builder = org('worldrisk', 'builder')
-const viewer = org('worldrisk', 'viewer')
+const user = org('worldrisk', 'user')
 const wrSeed = () => seedFor('worldrisk')
 const idOf = (nodes: StoredNode[], name: string, kind?: string) => nodes.find((n) => n.name === name && (!kind || n.kind === kind))!.id
 
@@ -39,18 +38,39 @@ describe('mock seeds', () => {
 })
 
 describe('tree rules', () => {
-  it('lets only admins create top-level folders; builders work inside folders; viewers change nothing', () => {
+  // applyOp holds the STRUCTURAL rules only. Whether a User may edit a given node (an edit grant on it or above it) is decided
+  // by the caller before applyOp runs: pg checkGrants, tested in tests/integration/access.itest.ts; the mock refuses every non-Admin
+  // write, tested in tests/portal-contract.test.ts. So here a User is a person whose grant has already been accepted.
+  it('lets only admins create top-level folders; a User with an edit grant works inside folders, never at the top level', () => {
     const nodes = wrSeed()
     expect(applyOp(nodes, admin, { op: 'create', kind: 'folder', parentId: null, name: 'Ops' }).ok).toBe(true)
-    const b = applyOp(nodes, builder, { op: 'create', kind: 'folder', parentId: null, name: 'Ops' })
-    expect(b.ok).toBe(false)
-    expect(applyOp(nodes, builder, { op: 'create', kind: 'folder', parentId: idOf(nodes, 'Domestic'), name: 'Sub' }).ok).toBe(true)
-    expect(applyOp(nodes, viewer, { op: 'create', kind: 'folder', parentId: idOf(nodes, 'Domestic'), name: 'Sub' })).toMatchObject({ ok: false, code: 'forbidden' })
-    expect(applyOp(nodes, viewer, { op: 'rename', id: idOf(nodes, 'Domestic'), name: 'X' }).ok).toBe(false)
-    expect(applyOp(nodes, viewer, { op: 'delete', id: idOf(nodes, 'Domestic') }).ok).toBe(false)
-    // builders cannot touch top-level folders
-    expect(applyOp(nodes, builder, { op: 'delete', id: idOf(nodes, 'Fleet Operations') }).ok).toBe(false)
-    expect(applyOp(nodes, builder, { op: 'rename', id: idOf(nodes, 'Fleet Operations'), name: 'Zed' }).ok).toBe(false)
+    expect(applyOp(nodes, user, { op: 'create', kind: 'folder', parentId: null, name: 'Ops' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(applyOp(nodes, user, { op: 'create', kind: 'folder', parentId: idOf(nodes, 'Domestic'), name: 'Sub' }).ok).toBe(true)
+    // a User cannot touch top-level folders, grant or no grant
+    expect(applyOp(nodes, user, { op: 'delete', id: idOf(nodes, 'Fleet Operations') })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(applyOp(nodes, user, { op: 'rename', id: idOf(nodes, 'Fleet Operations'), name: 'Zed' })).toMatchObject({ ok: false, code: 'forbidden' })
+    expect(applyOp(nodes, user, { op: 'move', id: idOf(nodes, 'Domestic'), parentId: null }).ok).toBe(false)
+  })
+
+  it('the UI rules follow the server hint: Admin edits anywhere, a User only where the node is marked canEdit, nothing at the top level', () => {
+    const nodes = toClient(wrSeed())
+    const dom = nodes.find((n) => n.name === 'Domestic')!
+    const top = nodes.find((n) => n.name === 'Fleet Operations')!
+    const marked = nodes.map((n) => (n.id === dom.id ? { ...n, canEdit: true } : n))
+    expect(mayEditNode(admin, dom)).toBe(true)
+    expect(mayEditNode(user, dom)).toBe(false) // no grant: no edit
+    expect(mayEditNode(user, marked.find((n) => n.id === dom.id)!)).toBe(true)
+    expect(canChangeNode(user, marked.find((n) => n.id === dom.id)!)).toBe(true)
+    expect(canChangeNode(user, { ...top, canEdit: true })).toBe(false) // an edit grant never opens the top level
+    expect(canChangeNode(admin, top)).toBe(true)
+    expect(createError(nodes, user, 'folder', dom.id)).toMatch(/permission/)
+    expect(createError(marked, user, 'folder', dom.id)).toBeNull()
+    expect(createError(marked, user, 'folder', null)).toMatch(/Only an admin/)
+    // moving needs edit on the node AND the target
+    const child = nodes.find((n) => n.parentId === dom.id)!
+    const markedChild = marked.map((n) => (n.id === child.id ? { ...n, canEdit: true } : n))
+    expect(moveError(markedChild, user, child.id, top.id)).toMatch(/permission/)
+    expect(moveError(markedChild, user, child.id, dom.id) ?? '').not.toMatch(/permission/)
   })
 
   it('rejects dashboards at top level, duplicate sibling names (case-insensitive), bad names', () => {
@@ -112,8 +132,10 @@ describe('tree rules', () => {
     const res = applyOp(out.stored!, admin, { op: 'restore', batchId: del.batchId! }, out2)
     expect(res.ok).toBe(true)
     expect(toClient(out2.stored!).map((n) => n.id).sort()).toEqual(toClient(nodes).map((n) => n.id).sort())
-    // viewers and builders without rights cannot restore either
-    expect(applyOp(out.stored!, viewer, { op: 'restore', batchId: del.batchId! }).ok).toBe(false)
+    // a User never restores a top-level folder (the grant check for everything else is on the server)
+    const top = applyOp(nodes, admin, { op: 'delete', id: idOf(nodes, 'Fleet Operations') }, out)
+    if (!top.ok) throw new Error('setup')
+    expect(applyOp(out.stored!, user, { op: 'restore', batchId: top.batchId! })).toMatchObject({ ok: false, code: 'forbidden' })
   })
 
   it('refuses to restore under a deleted parent and renames on a name clash', () => {
@@ -137,16 +159,17 @@ describe('tree rules', () => {
 describe('preview as role is reduce-only', () => {
   it('lowers a director but never raises a lower role', () => {
     const director = org('worldrisk', 'admin', true)
-    expect(reduceAccess(director, 'viewer')).toMatchObject({ role: 'viewer', isPlatform: false })
-    expect(reduceAccess(director, 'viewer').capabilities).not.toContain('terminal.run')
+    expect(reduceAccess(director, 'user')).toMatchObject({ role: 'user', isPlatform: false })
+    expect(reduceAccess(director, 'user').capabilities).not.toContain('terminal.run')
     expect(reduceAccess(director, 'admin').capabilities).not.toContain('orgs.manage')
-    expect(reduceAccess(viewer, 'admin')).toBe(viewer)
-    expect(reduceAccess(builder, 'builder')).toBe(builder)
-    expect(reduceAccess(builder, 'admin')).toBe(builder)
-    expect(reduceAccess(builder, null)).toBe(builder)
-    expect(previewOptions(director)).toEqual(['admin', 'builder', 'viewer'])
-    expect(previewOptions(builder)).toEqual(['viewer'])
-    expect(previewOptions(viewer)).toEqual([])
+    expect(reduceAccess(director, 'admin')).toMatchObject({ role: 'admin', isPlatform: false })
+    expect(reduceAccess(user, 'admin')).toBe(user)
+    expect(reduceAccess(user, 'user')).toBe(user)
+    expect(reduceAccess(user, null)).toBe(user)
+    expect(reduceAccess(admin, 'admin')).toBe(admin)
+    expect(previewOptions(director)).toEqual(['admin', 'user'])
+    expect(previewOptions(admin)).toEqual(['user'])
+    expect(previewOptions(user)).toEqual([])
   })
 })
 

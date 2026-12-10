@@ -28,7 +28,7 @@ describe('session version on pg', () => {
     invalidateUserCache()
     w = await startWorld()
     const username = `sv.${randomUUID().slice(0, 8)}`
-    const added = await users.add(await w.ctx(w.aAdmin), { id: w.aAdmin.id, username: w.aAdmin.username }, { username, email: `${username}@example.test`, role: 'viewer' })
+    const added = await users.add(await w.ctx(w.aAdmin), { id: w.aAdmin.id, username: w.aAdmin.username }, { username, email: `${username}@example.test`, role: 'user' })
     if (!added.ok) throw new Error(added.error)
     person = { id: added.member.userId, username }
     otp = added.oneTimePassword

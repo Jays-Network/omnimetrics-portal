@@ -9,20 +9,25 @@ afterEach(() => vi.unstubAllEnvs())
 describe('capabilitiesFor', () => {
   it('gives the SQL terminal and org management to the director only', () => {
     expect(capabilitiesFor('admin', true)).toEqual(expect.arrayContaining(['terminal.run', 'orgs.manage']))
-    for (const role of ['admin', 'builder', 'viewer'] as const) {
+    for (const role of ['admin', 'user'] as const) {
       const caps = capabilitiesFor(role, false)
       expect(caps).not.toContain('terminal.run')
       expect(caps).not.toContain('orgs.manage')
     }
   })
-  it('keeps builders and viewers out of integrations and admin', () => {
-    for (const role of ['builder', 'viewer'] as const) {
-      const caps = capabilitiesFor(role, false)
-      expect(caps).not.toContain('integrations.manage')
-      expect(caps).not.toContain('admin.view')
-    }
-    expect(capabilitiesFor('builder', false)).toContain('dashboards.edit')
-    expect(capabilitiesFor('viewer', false)).not.toContain('dashboards.edit')
+  it('keeps Users out of integrations and admin; edit comes from Admin or a grant, never from the User role', () => {
+    const caps = capabilitiesFor('user', false)
+    expect(caps).not.toContain('integrations.manage')
+    expect(caps).not.toContain('admin.view')
+    expect(caps).not.toContain('dashboards.edit')
+    expect(caps).not.toContain('dashboards.delete')
+    expect(capabilitiesFor('admin', false)).toContain('dashboards.edit')
+  })
+  it('maps the two roles exactly (User = view dashboards and own settings; Admin = the old Admin list; developer = Admin plus platform)', () => {
+    expect(capabilitiesFor('user', false)).toEqual(['dashboards.view', 'settings.view'])
+    expect(capabilitiesFor('admin', false)).toEqual(['dashboards.view', 'dashboards.edit', 'dashboards.delete', 'integrations.manage', 'admin.view', 'settings.view', 'settings.org', 'datasets.manage'])
+    expect(capabilitiesFor('admin', true)).toEqual([...capabilitiesFor('admin', false), 'orgs.manage', 'hosts.manage', 'settings.system', 'terminal.run'])
+    expect(capabilitiesFor('user', true)).toEqual(capabilitiesFor('admin', true)) // a platform login is the developer whatever the role says
   })
 })
 
@@ -49,15 +54,16 @@ describe('getPortal', () => {
   })
 })
 
-describe('mock memberships follow the real session role', () => {
-  it('admin is the director in every organisation', async () => {
-    const a = await mockPortal.orgs.listAccessible({ id: 'u1', username: 'jay', role: 'admin' })
+describe('mock memberships', () => {
+  it('the signed-in mock user is the director in every organisation', async () => {
+    const a = await mockPortal.orgs.listAccessible({ id: 'u1', username: 'jay' })
     expect(a.map((x) => x.org.slug)).toEqual(['worldrisk', 'adars'])
     expect(a.every((x) => x.isPlatform)).toBe(true)
   })
-  it('a viewer sees only WorldRisk, with no director powers', async () => {
-    const a = await mockPortal.orgs.listAccessible({ id: 'u2', username: 'v', role: 'viewer' })
+  it('a mock User sees only WorldRisk, with no director powers', async () => {
+    const a = await mockPortal.orgs.listAccessible({ id: 'u2', username: 'v', mockRole: 'user' })
     expect(a).toHaveLength(1)
+    expect(a[0]!.role).toBe('user')
     expect(a[0]!.org.slug).toBe('worldrisk')
     expect(a[0]!.isPlatform).toBe(false)
     expect(a[0]!.capabilities).not.toContain('terminal.run')

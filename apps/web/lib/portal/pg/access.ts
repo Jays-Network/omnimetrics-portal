@@ -12,7 +12,7 @@ export function toAccess(org: OrgRow, role: Role, isPlatform: boolean): OrgAcces
   return { org: { id: org.id, slug: org.slug, name: org.name, status: 'active' }, role, isPlatform, capabilities: capabilitiesFor(role, isPlatform) }
 }
 
-export const RANK: Record<GrantAccess, number> = { view: 1, edit: 2, manage: 3 }
+export const RANK: Record<GrantAccess, number> = { view: 1, edit: 2 }
 export const isOrgAdmin = (a: Pick<OrgAccess, 'role' | 'isPlatform'>) => a.isPlatform || a.role === 'admin'
 
 export interface LoadedTree {
@@ -37,9 +37,10 @@ interface NodeRow {
 
 /**
  * Loads the tree and applies the access rules:
- *  - org admins and the director: manage everything;
- *  - builders and viewers: default deny; the NEAREST grant wins (node, then folders upwards, then the
- *    organisation-wide grant); a viewer never exceeds view.
+ *  - org admins and the director: edit everything (no grant rows needed);
+ *  - Users: default deny; the NEAREST grant wins (node, then folders upwards, then the organisation-wide
+ *    grant) and its level is taken as stored (view or edit). An edit grant lets a User edit that node and
+ *    below, nothing else (the capability map gives Users no other write right).
  */
 export async function loadTree(tx: Tx, ctx: OrgCtx): Promise<LoadedTree> {
   const rows = await tx<NodeRow[]>`
@@ -61,12 +62,11 @@ export async function loadTree(tx: Tx, ctx: OrgCtx): Promise<LoadedTree> {
 
   const level = new Map<string, GrantAccess>()
   if (isOrgAdmin(ctx)) {
-    for (const r of rows) level.set(r.id, 'manage')
+    for (const r of rows) level.set(r.id, 'edit')
   } else {
     const grants = await tx<{ node_id: string | null; access: GrantAccess }[]>`
       SELECT node_id, access FROM app_grants WHERE org_id = ${ctx.org.id} AND user_id = ${ctx.userId}`
     const own = new Map(grants.map((g) => [g.node_id, g.access]))
-    const mayEdit = ctx.capabilities.includes('dashboards.edit')
     for (const r of rows) {
       let cur: NodeRow | undefined = r
       let found: GrantAccess | undefined
@@ -75,7 +75,7 @@ export async function loadTree(tx: Tx, ctx: OrgCtx): Promise<LoadedTree> {
         cur = cur.parent_id ? byId.get(cur.parent_id) : undefined
       }
       found ??= own.get(null)
-      if (found) level.set(r.id, mayEdit ? found : 'view')
+      if (found) level.set(r.id, found)
     }
   }
 
@@ -97,7 +97,11 @@ export async function loadTree(tx: Tx, ctx: OrgCtx): Promise<LoadedTree> {
   return { stored, level, visible, currentVersion: new Map(rows.map((r) => [r.id, r.current_version])) }
 }
 
-export const visibleNodes = (t: LoadedTree): ContentNode[] => toClient(t.stored).filter((n) => t.visible.has(n.id))
+/** `canEdit` is added only for non-Admins holding an edit grant (Admins are implicit; see ContentNode.canEdit). */
+export const visibleNodes = (t: LoadedTree, ctx?: Pick<OrgAccess, 'role' | 'isPlatform'>): ContentNode[] =>
+  toClient(t.stored)
+    .filter((n) => t.visible.has(n.id))
+    .map((n) => (ctx && !isOrgAdmin(ctx) && atLeast(t, n.id, 'edit') ? { ...n, canEdit: true } : n))
 
 export const atLeast = (t: LoadedTree, id: string, need: GrantAccess): boolean => {
   const have = t.level.get(id)
@@ -106,7 +110,4 @@ export const atLeast = (t: LoadedTree, id: string, need: GrantAccess): boolean =
 
 export function requireView(ctx: OrgAccess): void {
   if (!ctx.capabilities.includes('dashboards.view')) throw new Error('forbidden')
-}
-export function requireEdit(ctx: OrgAccess): void {
-  if (!ctx.capabilities.includes('dashboards.edit')) throw new Error('forbidden')
 }

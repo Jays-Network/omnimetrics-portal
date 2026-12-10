@@ -13,11 +13,10 @@ import type { Portal } from '@/lib/portal'
 
 export interface DatasetsWorld {
   portal: Portal
-  /** Organisation A: the director and an org admin (both hold datasets.manage), a builder and a viewer (neither does). */
+  /** Organisation A: the director and an org admin (both hold datasets.manage) and a User (does not). */
   director: OrgAccess
   orgAdmin: OrgAccess
-  builder: OrgAccess
-  viewer: OrgAccess
+  user: OrgAccess
   /** Organisation B: its admin and the director standing in it. */
   otherAdmin: OrgAccess
   otherDirector: OrgAccess
@@ -79,10 +78,10 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       return a.entries.filter((e) => e.targetType === 'dataset' && e.targetId === id)
     }
 
-    it('builders and viewers get not_found from every manage function', async () => {
+    it('Users get not_found from every manage function', async () => {
       const ds = await synced()
       const i = await integration({ name: 'Another' })
-      for (const ctx of [w.builder, w.viewer]) {
+      for (const ctx of [w.user]) {
         const results = [
           await p().list(ctx), await p().get(ctx, ds.id), await p().create(ctx, w.actor, { key: 'nope', label: 'Nope', integrationId: i.id, relation: RELATION }),
           await p().update(ctx, w.actor, ds.id, { label: 'Hacked' }), await p().remove(ctx, w.actor, ds.id), await p().updateFields(ctx, w.actor, ds.id, [{ column: 'region', listed: true }]),
@@ -113,9 +112,9 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
 
     it('creates from an allowlisted relation, with nothing listed and the defaults of a new dataset', async () => {
       const i = await integration()
-      const made = must(await p().create(w.director, w.directorActor, { key: 'units', label: 'Units', integrationId: i.id, relation: RELATION, hiddenRoles: ['viewer'] })).dataset
+      const made = must(await p().create(w.director, w.directorActor, { key: 'units', label: 'Units', integrationId: i.id, relation: RELATION, hiddenRoles: ['user'] })).dataset
       expect(made).toMatchObject({
-        key: 'units', label: 'Units', integrationId: i.id, integrationName: 'Datasets source', relation: RELATION, namedQuery: null, hiddenRoles: ['viewer'],
+        key: 'units', label: 'Units', integrationId: i.id, integrationName: 'Datasets source', relation: RELATION, namedQuery: null, hiddenRoles: ['user'],
         storedTimezone: 'UTC', sourceChanged: false, syncedAt: null, fields: [],
       })
       expect(must(await p().get(w.director, made.id)).dataset).toEqual(made)
@@ -159,7 +158,7 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
     it('sync keeps the director’s choices; an unlisted column follows the source, a listed one does not until accepted', async () => {
       let ds = await synced()
       ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [
-        { column: 'region', listed: true, label: 'Region', hiddenRoles: ['viewer'], position: 3 }, { column: 'amount', listed: true, aggregatable: true, label: 'Amount' }, { column: 'code', label: 'Code (kept)' },
+        { column: 'region', listed: true, label: 'Region', hiddenRoles: ['user'], position: 3 }, { column: 'amount', listed: true, aggregatable: true, label: 'Amount' }, { column: 'code', label: 'Code (kept)' },
       ])).dataset
       w.source.set(RELATION, [
         { name: 'region', type: 'number' }, // listed, now a number
@@ -170,7 +169,7 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       const r = must(await p().syncFields(w.director, w.directorActor, ds.id))
       expect(r.summary).toEqual({ added: 1, missing: 4, changed: 2, skipped: 0 })
       ds = r.dataset
-      expect(field(ds, 'region')).toMatchObject({ label: 'Region', listed: true, type: 'text', sourceType: 'number', status: 'changed', hiddenRoles: ['viewer'], position: 3 })
+      expect(field(ds, 'region')).toMatchObject({ label: 'Region', listed: true, type: 'text', sourceType: 'number', status: 'changed', hiddenRoles: ['user'], position: 3 })
       expect(field(ds, 'amount')).toMatchObject({ label: 'Amount', listed: true, type: 'number', aggregatable: true, sourceType: 'text', status: 'changed' })
       expect(field(ds, 'code')).toMatchObject({ label: 'Code (kept)', listed: false, type: 'date', sourceType: 'date', status: 'ok' })
       expect(field(ds, 'brand_new')).toMatchObject({ listed: false, label: 'brand_new', status: 'ok' })
@@ -199,11 +198,11 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
     it('field edits: list, name, sum, who sees, order; unsupported, missing and non-number are refused', async () => {
       let ds = await synced()
       ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [
-        { column: 'region', listed: true, label: 'Area', position: 9, hiddenRoles: ['builder', 'viewer', 'viewer'] }, { column: 'amount', listed: true, aggregatable: true },
+        { column: 'region', listed: true, label: 'Area', position: 9, hiddenRoles: ['user', 'admin'] }, { column: 'amount', listed: true, aggregatable: true },
         { column: 'payload', listed: true }, { column: 'tags', listed: true },
       ])).dataset
-      expect(field(ds, 'region')).toMatchObject({ label: 'Area', position: 9, listed: true, hiddenRoles: expect.arrayContaining(['builder', 'viewer']) })
-      expect(field(ds, 'region').hiddenRoles).toHaveLength(2)
+      expect(field(ds, 'region')).toMatchObject({ label: 'Area', position: 9, listed: true })
+      expect([...field(ds, 'region').hiddenRoles].sort()).toEqual(['admin', 'user'])
       expect(field(ds, 'amount')).toMatchObject({ aggregatable: true, listed: true })
       expect(field(ds, 'payload')).toMatchObject({ listed: true, type: 'json' }) // display only: listing is allowed
       expect(field(ds, 'tags')).toMatchObject({ listed: true, type: 'array' })
@@ -259,38 +258,43 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
     it('the catalogue holds only listed, visible, usable fields of the caller’s role; hidden means gone', async () => {
       let ds = await list(await synced(), ['region', 'code', 'amount', 'seen_on', 'payload', 'tags'])
       ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [
-        { column: 'amount', aggregatable: true, label: 'Amount' }, { column: 'code', hiddenRoles: ['viewer'] }, { column: 'seen_on', hiddenRoles: ['builder', 'viewer'] }, { column: 'region', label: 'Region' },
+        { column: 'amount', aggregatable: true, label: 'Amount' }, { column: 'code', hiddenRoles: ['admin'] }, { column: 'seen_on', hiddenRoles: ['user'] }, { column: 'region', label: 'Region' },
       ])).dataset
       const ids = async (ctx: OrgAccess) => { const c = must(await p().catalogueFor(ctx, ds.id)); return c.dataset.fields.map((f) => f.id).sort() }
       expect(await ids(w.director)).toEqual(['amount', 'code', 'region', 'seen_on']) // json and array never appear, for anyone
-      expect(await ids(w.orgAdmin)).toEqual(['amount', 'code', 'region', 'seen_on'])
-      expect(await ids(w.builder)).toEqual(['amount', 'code', 'region'])
-      expect(await ids(w.viewer)).toEqual(['amount', 'region'])
-      expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.fields.find((f) => f.id === 'amount')).toEqual({ id: 'amount', label: 'Amount', type: 'number', aggregatable: true })
+      expect(await ids(w.orgAdmin)).toEqual(['amount', 'region', 'seen_on']) // `code` is hidden from Admins
+      expect(await ids(w.user)).toEqual(['amount', 'code', 'region']) // `seen_on` is hidden from Users
+      expect(must(await p().catalogueFor(w.user, ds.id)).dataset.fields.find((f) => f.id === 'amount')).toEqual({ id: 'amount', label: 'Amount', type: 'number', aggregatable: true })
       // `catalogue` is the same view for every dataset
-      const all = must(await p().catalogue(w.viewer)).datasets
+      const all = must(await p().catalogue(w.user)).datasets
       expect(all.map((d) => d.key)).toEqual(['units'])
-      expect(all[0]!.fields.map((f) => f.id).sort()).toEqual(['amount', 'region'])
+      expect(all[0]!.fields.map((f) => f.id).sort()).toEqual(['amount', 'code', 'region'])
     })
 
     it('a dataset hidden from a role is gone for it exactly like one that does not exist; otherwise every role sees it', async () => {
       let ds = await list(await synced(), ['region', 'amount'])
       const missing = async (ctx: OrgAccess) => JSON.stringify(await p().catalogueFor(ctx, '00000000-0000-4000-8000-000000000000'))
       // nothing hidden: every role sees it (there is no scope column or rule to withhold it)
-      for (const ctx of [w.orgAdmin, w.director, w.builder, w.viewer]) {
+      for (const ctx of [w.orgAdmin, w.director, w.user]) {
         expect(must(await p().catalogueFor(ctx, ds.id)).dataset.fields, ctx.role).toHaveLength(2)
         expect(must(await p().catalogue(ctx)).datasets.map((d) => d.key)).toEqual(['units'])
       }
-      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['viewer', 'admin'] })).dataset
-      expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.key).toBe('units')
-      for (const ctx of [w.viewer, w.orgAdmin]) {
-        expect(JSON.stringify(await p().catalogueFor(ctx, ds.id)), ctx.role).toBe(await missing(ctx))
-        expect(must(await p().catalogue(ctx)).datasets).toEqual([])
-      }
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['admin'] })).dataset
+      expect(must(await p().catalogueFor(w.user, ds.id)).dataset.key).toBe('units')
+      expect(JSON.stringify(await p().catalogueFor(w.orgAdmin, ds.id))).toBe(await missing(w.orgAdmin))
+      expect(must(await p().catalogue(w.orgAdmin)).datasets).toEqual([])
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['user'] })).dataset
+      expect(must(await p().catalogueFor(w.orgAdmin, ds.id)).dataset.key).toBe('units')
+      expect(JSON.stringify(await p().catalogueFor(w.user, ds.id))).toBe(await missing(w.user))
+      expect(must(await p().catalogue(w.user)).datasets).toEqual([])
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['user', 'admin'] })).dataset // hidden from BOTH: the developer only
+      for (const ctx of [w.user, w.orgAdmin]) expect(JSON.stringify(await p().catalogueFor(ctx, ds.id)), ctx.role).toBe(await missing(ctx))
+      expect(must(await p().catalogueFor(w.director, ds.id)).dataset.key).toBe('units')
+      ds = must(await p().update(w.director, w.directorActor, ds.id, { hiddenRoles: ['admin'] })).dataset
       // the director is never hidden from, not by the dataset and not by any field
-      ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'region', hiddenRoles: ['admin', 'builder', 'viewer'] }])).dataset
+      ds = must(await p().updateFields(w.director, w.directorActor, ds.id, [{ column: 'region', hiddenRoles: ['admin', 'user'] }])).dataset
       expect(must(await p().catalogueFor(w.director, ds.id)).dataset.fields.map((f) => f.id).sort()).toEqual(['amount', 'region'])
-      expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.fields.map((f) => f.id)).toEqual(['amount'])
+      expect(must(await p().catalogueFor(w.user, ds.id)).dataset.fields.map((f) => f.id)).toEqual(['amount'])
     })
 
     it('fields that are missing or changed at the source leave the catalogue until fixed', async () => {
@@ -298,7 +302,7 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
       w.source.set(RELATION, [{ name: 'region', type: 'text' }, { name: 'amount', type: 'text' }])
       ds = must(await p().syncFields(w.director, w.directorActor, ds.id)).dataset
       expect(ds.sourceChanged).toBe(true)
-      expect(must(await p().catalogueFor(w.builder, ds.id)).dataset.fields.map((f) => f.id)).toEqual(['region'])
+      expect(must(await p().catalogueFor(w.user, ds.id)).dataset.fields.map((f) => f.id)).toEqual(['region'])
     })
 
     it('another organisation’s dataset is not found, for its admin and its director too', async () => {
@@ -374,7 +378,7 @@ export function datasetsContract(label: string, setup: () => Promise<DatasetsWor
         if (!one.ok) expect(one).toMatchObject({ code: 'not_found' })
         return all
       }
-      const everyone = [w.director, w.orgAdmin, w.builder, w.viewer]
+      const everyone = [w.director, w.orgAdmin, w.user]
       const managed = async () => expect(must(await p().list(w.orgAdmin)).datasets.map((d) => d.id)).toContain(ds.id)
       for (const ctx of everyone) expect(await present(ctx), ctx.role).toBe(true)
       const save = (relations: string[]) => w.portal.integrations.save(w.orgAdmin, w.actor, { ...integrationInput({ relations }), id: i.id, username: undefined, credentials: undefined })

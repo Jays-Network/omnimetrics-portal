@@ -6,7 +6,7 @@ import { z } from 'zod'
 export const GrantRowSchema = z.object({
   principal: z.string().trim().min(1).max(128), // pg role rows carry the organisation name (up to 120)
   kind: z.enum(['role', 'user', 'group']),
-  access: z.enum(['view', 'edit', 'manage']),
+  access: z.enum(['view', 'edit']),
   via: z.string().max(60).default('Direct grant'),
 }).strict()
 export const GrantsSchema = z.array(GrantRowSchema).max(100)

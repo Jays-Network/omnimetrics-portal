@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); sessio
 
 const OTP_ADD = 'otp-add-Zk3_9qLm-2Vx7TbNs'
 const OTP_RESET = 'otp-reset-Hy6_1wQe-8Rt4UcPd'
-const member = { userId: 'u1', username: 'sam', email: 'sam@example.test', role: 'viewer', active: true, isPlatform: false, grantsSummary: 'No grants yet', trackingFolders: [] }
+const member = { userId: 'u1', username: 'sam', email: 'sam@example.test', role: 'user', active: true, isPlatform: false, grantsSummary: 'No grants yet', trackingFolders: [] }
 
 function stubApi() {
   const gets: string[] = []
@@ -71,7 +71,7 @@ describe('one-time password panel', () => {
     expect(document.activeElement).toBe(trigger)
 
     view.rerender(<UsersView orgSlug="dev" orgName="Dev again" isDirector />)
-    fireEvent.change(screen.getByLabelText(/Role of sam/), { target: { value: 'builder' } }) // reloads the list
+    fireEvent.change(screen.getByLabelText(/Role of sam/), { target: { value: 'admin' } }) // reloads the list
     await screen.findByText('Role changed for sam.')
     expect(onPage(OTP_ADD)).toBe(false)
   })

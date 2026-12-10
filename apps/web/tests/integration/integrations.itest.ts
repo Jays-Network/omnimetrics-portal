@@ -220,7 +220,7 @@ describe('pg integrations', () => {
       vi.stubEnv('INTEGRATION_KEYS', raw)
       const results = [await integrations.list(admin), await integrations.save(admin, me, input()), await integrations.remove(admin, me, row.id), await integrations.test(admin, me, row.id), await integrations.audit(admin), await integrations.listHosts(admin)]
       for (const r of results) expect(r).toMatchObject({ ok: false, code: 'forbidden' })
-      expect(await integrations.list(await w.ctx(w.aViewer))).toMatchObject({ ok: false, code: 'not_found' })
+      expect(await integrations.list(await w.ctx(w.aReader))).toMatchObject({ ok: false, code: 'not_found' })
     }
     const logged = log.mock.calls.flat().join('\n')
     expect(logged).toContain('INTEGRATION_KEYS')

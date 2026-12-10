@@ -18,7 +18,7 @@ describe('pg datasets', () => {
   let director: OrgCtx
   let boss: { id: string; username: string }
   let admin: OrgCtx
-  let builder: OrgCtx
+  let user: OrgCtx
   let removeHost: (() => Promise<void>) | undefined
 
   beforeEach(async () => {
@@ -29,7 +29,7 @@ describe('pg datasets', () => {
     director = await w.ctx(w.director)
     boss = { id: w.director.id, username: w.director.username }
     admin = await w.ctx(w.aAdmin)
-    builder = await w.ctx(w.aBuilder)
+    user = await w.ctx(w.aReader)
   })
   afterEach(async () => {
     await w.close()
@@ -73,8 +73,8 @@ describe('pg datasets', () => {
     const read = vi.spyOn((await import('@/lib/datasets/introspect')).columnsDriver, 'read')
     expect(await datasets.syncFields(director, boss, row!.id)).toMatchObject({ ok: false, code: 'invalid' })
     expect(read).not.toHaveBeenCalled()
-    // a dataset with no usable relation is never in the catalogue (builders get not_found); for the director it holds the hostile label as text
-    expect(await datasets.catalogueFor(builder, row!.id)).toMatchObject({ ok: false, code: 'not_found' })
+    // a dataset with no usable relation is never in the catalogue (Users get not_found); for the director it holds the hostile label as text
+    expect(await datasets.catalogueFor(user, row!.id)).toMatchObject({ ok: false, code: 'not_found' })
     // its relation is on no allowlist, so the catalogue is closed to the director too ...
     expect(await datasets.catalogueFor(director, row!.id)).toMatchObject({ ok: false, code: 'not_found' })
     // ... but the manage screen (get / list) still returns it with the hostile text intact, so the director can fix it

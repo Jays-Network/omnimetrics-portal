@@ -79,8 +79,9 @@ export interface World {
   orgA: { id: string; slug: string; name: string }
   orgB: { id: string; slug: string; name: string }
   aAdmin: Person
-  aBuilder: Person
-  aViewer: Person
+  /** Users of organisation A. Tests give aEditor edit grants and aReader view grants (a User edits only through a grant). */
+  aEditor: Person
+  aReader: Person
   bAdmin: Person
   nobody: Person
   inactive: Person
@@ -151,10 +152,10 @@ export async function startWorld(): Promise<World> {
         return linkable
       },
       aAdmin: await person('a_admin', 'admin', orgA),
-      aBuilder: await person('a_builder', 'builder', orgA),
-      aViewer: await person('a_viewer', 'viewer', orgA),
+      aEditor: await person('a_editor', 'user', orgA),
+      aReader: await person('a_reader', 'user', orgA),
       bAdmin: await person('b_admin', 'admin', orgB),
-      nobody: await person('nobody', 'viewer'),
+      nobody: await person('nobody', 'user'),
       inactive: await person('inactive', 'admin', orgA, false),
       ctx: (who, slug = orgA.slug) => requireOrg(who, slug),
       grant: (orgId, userId, nodeId, access) =>

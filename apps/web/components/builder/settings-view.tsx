@@ -471,7 +471,7 @@ function PermissionsTab({ orgSlug, nodeId, isAdmin }: { orgSlug: string; nodeId:
               <tr key={i}>
                 <td className="py-1 pr-2"><input aria-label={`Who, row ${i + 1}`} value={g.principal} disabled={!isAdmin} onChange={(e) => upd(i, { principal: e.target.value })} className={input} /></td>
                 <td className="py-1 pr-2"><select aria-label={`Type, row ${i + 1}`} value={g.kind} disabled={!isAdmin} onChange={(e) => upd(i, { kind: e.target.value as GrantRow['kind'] })} className={input}><option value="user">User</option><option value="role">Role</option><option value="group">Group</option></select></td>
-                <td className="py-1 pr-2"><select aria-label={`Access, row ${i + 1}`} value={g.access} disabled={!isAdmin} onChange={(e) => upd(i, { access: e.target.value as GrantAccess })} className={input}><option value="view">View</option><option value="edit">Edit</option><option value="manage">Manage</option></select></td>
+                <td className="py-1 pr-2"><select aria-label={`Access, row ${i + 1}`} value={g.access} disabled={!isAdmin} onChange={(e) => upd(i, { access: e.target.value as GrantAccess })} className={input}><option value="view">As User (view)</option><option value="edit">As Admin (edit)</option></select></td>
                 <td className="py-1">{isAdmin ? <button type="button" className={btn} aria-label={`Remove row ${i + 1}`} onClick={() => setRows((r) => r!.filter((_, k) => k !== i))}><Trash2 className="size-4" aria-hidden /></button> : null}</td>
               </tr>
             ))}

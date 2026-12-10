@@ -7,13 +7,13 @@ import { canEditDashboard } from '@/lib/builder/settings'
 import { canSeeTerminal } from '@/lib/builder/terminal'
 import { requireOrgPage } from '@/lib/portal/org'
 
-// Builder (M3 on mock). Server-enforced: needs `dashboards.edit` (404 otherwise, existence not confirmed),
-// and the node must belong to THIS organisation. A read-only dashboard is closed to builders here too
-// (org admins and the director keep access). The builder bundle is lazy, so viewers never download it.
+// Builder (M3 on mock). Server-enforced: needs edit access on THIS dashboard (an Admin, or an edit grant on it or above it;
+// 404 otherwise, existence not confirmed), and the node must belong to THIS organisation. A read-only dashboard is closed to
+// Users here too (org admins and the director keep access). The builder bundle is lazy, so read-only people never download it.
 // The SQL terminal is passed only to the director (R7): for everyone else it is absent, not disabled.
 export default async function EditDashboardPage({ params }: { params: Promise<{ orgSlug: string; nodeId: string }> }) {
   const { orgSlug, nodeId } = await params
-  const { portal, access } = await requireOrgPage(orgSlug, 'dashboards.edit')
+  const { portal, access } = await requireOrgPage(orgSlug, 'dashboards.view')
   const view = await portal.dashboards.get(access, nodeId)
   if (!view || view.yourAccess === 'view' || !canEditDashboard(access, normalizeSpec(view.spec).settings)) notFound()
   const versions = await portal.dashboards.versions(access, nodeId)
@@ -30,7 +30,7 @@ export default async function EditDashboardPage({ params }: { params: Promise<{ 
       initialVersions={versions}
       showTerminal={canSeeTerminal(access.capabilities)}
       isAdmin={access.isPlatform || access.role === 'admin'}
-      canDelete={access.capabilities.includes('dashboards.delete')}
+      canDelete={access.isPlatform || access.role === 'admin' || view.yourAccess === 'edit'}
       systemTz={process.env.PORTAL_TIMEZONE || PORTAL_TIMEZONE}
     />
     </CatalogueProvider>

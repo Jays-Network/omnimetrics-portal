@@ -208,3 +208,19 @@ Full design in docs/PLAN_ACCOUNTS.md (sections 0, E, K, L, M, N).
 - **V4.** Wording: the CMS says "Customers" (top accounts) and "Sub-accounts"; "Account" stays the general word in code and on Users and Access. Amends U6 / Q6.
 - **V5.** Reference model: a Wialon-style CMS. Taken: account tree, cross-account users, per-account permissions, audit, impersonation; later: login history, 2FA; not now: service flags, quotas, billing. A "blocked by manager" status is not added (it earns its place only with billing).
 - **V6.** Customer manager: a login flagged by the developer only (new flag and cap on `app_users`, written only by a developer-only database function, never by the app on its own). It may create a customer through one `SECURITY DEFINER` function and becomes its first Admin; otherwise it has exactly the rights of an ordinary Admin on each customer where it holds an Admin membership. It cannot see other customers, approve hosts, change system settings, use the terminal, impersonate, flag people or change the platform flag. Chosen over an assignment table: one rule for who can enter an account, and the client sees and controls the manager's access. A login flagged as manager can be reset only by the developer. Open: CM4 to CM6, CM8.
+
+## M5 stage 5b decisions (2026-12-09; Jay's rulings on PLAN_ACCOUNTS J, K6, L, M; no tracking number changes)
+All open questions answered "as recommended" in docs/PLAN_ACCOUNTS.md.
+- **W1.** Q1 to Q7 as recommended (section J; U1 to U7 stand): a User may hold an "as Admin" (edit) grant on a node (edit there and below, nothing else); sub-accounts cap 25; a suspended or archived top closes its sub-accounts; self-service host rule (F2); a login in a second account is developer-only (plus within a tree); "Customers" and "Sub-accounts" in the CMS, "Logins" tab; `app_user_projects` stays and the compiler never reads it.
+- **W2.** CM1 to CM3: Connections and Datasets live inside the CMS; the personal page becomes "My profile"; one CMS tab replaces "Integrations" and "Admin" (top bar: Dashboards, CMS, Settings).
+- **W3.** CM4: a customer manager sees only the customers they are an Admin of.
+- **W4.** CM5: a customer's Admins may remove or demote the manager; a manager may leave a customer only while another active Admin remains.
+- **W5.** CM6: a manager may create at most 20 customers (counted over customers they created; the developer can raise it per manager). A safety limit, not a quota.
+- **W6.** CM7: the impersonation target sees nothing live; the account's Admins see "Platform support" start and end rows (and every action in between) in the Activity tab.
+- **W7.** CM8: unflagging or deactivating a manager who is the only Admin of a customer warns and lists the orphans; it does not block.
+- **W8.** Build order: 5b, 5c, 5d, 5e, 5g, then the query compiler and executor (4c/4d) and the cut-over; the CMS shell, hosts, managers and impersonation come AFTER the cut-over.
+
+## M5 stage 5b decisions (made while building; Jay to confirm or overrule)
+- **X1.** `lib/queries/filters.ts` was dead (imported only by its own test; searched apps and packages, static and dynamic) and read the global role, so it and `tests/filters.test.ts` were deleted. `packages/types/worldrisk.ts` is left alone.
+- **X2.** The login row's legacy `app_users.role` is never read for access. `User` has no `role`. `allowed_projects` on `User` is now always `[]` (it was `null` for a legacy admin); nothing live reads it.
+- **X3.** Migration 014 maps only downwards: builder and viewer become user; `admin` is never produced from another value. A dataset or field hidden from builder OR viewer becomes hidden from user (nobody sees more). A viewer's edit/manage grant becomes view, a builder's manage becomes edit (no grant gets wider).

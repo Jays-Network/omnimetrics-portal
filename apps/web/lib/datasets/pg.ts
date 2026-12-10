@@ -24,7 +24,7 @@ import {
 const gone: Result<never> = { ok: false, code: 'not_found', error: NOT_FOUND }
 const invalid = (error: string): Result<never> => ({ ok: false, code: 'invalid', error })
 
-/** The manage functions: builders, viewers and everyone else without the capability get not_found. */
+/** The manage functions: Users and everyone else without the capability get not_found. */
 function refusal(ctx: OrgCtx): Result<never> | null {
   assertOrgCtx(ctx)
   return ctx.capabilities.includes('datasets.manage') ? null : gone

@@ -24,11 +24,12 @@ portalContract(
       portal: mockPortal,
       director: org('worldrisk', 'admin', true),
       orgAdmin: org('worldrisk', 'admin'),
-      builder: org('worldrisk', 'builder'),
-      viewer: org('worldrisk', 'viewer'),
+      editor: org('worldrisk', 'user'),
+      reader: org('worldrisk', 'user'),
       other: org('adars', 'admin'),
+      editsWithGrant: false, // the mock has no per-node grants: its Users are view-only and every write is Admin-only
       analyst: 'mock.analyst9',
-      grantBaseline: async () => {}, // the mock's access IS the role baseline
+      grantBaseline: async () => {},
     }
   },
   async () => {},
@@ -38,7 +39,7 @@ adminContract(
   'mock',
   async () => {
     resetMockAdmin()
-    const person = (key: string, slug?: 'worldrisk' | 'adars', role: Role = 'viewer') => {
+    const person = (key: string, slug?: 'worldrisk' | 'adars', role: Role = 'user') => {
       const p = { id: `c-${key}`, username: `contract.${key}` }
       db().users.push({ ...p, email: `${key}@contract.invalid`, isPlatform: false })
       if (slug) db().members.push({ userId: p.id, orgId: `mock-org-${slug}`, role, active: true, folders: role === 'admin' ? null : [], grants: '' })
@@ -47,8 +48,8 @@ adminContract(
     const people = {
       director: { id: 'u-director', username: 'director' },
       orgAdmin: person('admin', 'worldrisk', 'admin'),
-      builder: person('builder', 'worldrisk', 'builder'),
-      viewer: person('viewer', 'worldrisk', 'viewer'),
+      user: person('user', 'worldrisk', 'user'),
+      user2: person('user2', 'worldrisk', 'user'),
       other: person('other', 'adars', 'admin'),
     }
     const linkable = person('linkable')
@@ -57,13 +58,13 @@ adminContract(
       director: org('worldrisk', 'admin', true),
       directorB: org('adars', 'admin', true),
       orgAdmin: org('worldrisk', 'admin'),
-      builder: org('worldrisk', 'builder'),
-      viewer: org('worldrisk', 'viewer'),
+      user: org('worldrisk', 'user'),
+      user2: org('worldrisk', 'user'),
       other: org('adars', 'admin'),
       people,
       linkable,
       joinA: async (who) => {
-        db().members.push({ userId: who.id, orgId: 'mock-org-worldrisk', role: 'viewer', active: true, folders: [], grants: '' })
+        db().members.push({ userId: who.id, orgId: 'mock-org-worldrisk', role: 'user', active: true, folders: [], grants: '' })
       },
       tag: 'mock',
       audit: async () => db().audit.map((e) => ({ action: e.action, orgId: e.orgId, userId: Object.values(people).find((p) => p.username === e.actor)?.id ?? null, detail: e.detail })),

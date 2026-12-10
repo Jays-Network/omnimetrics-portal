@@ -37,7 +37,7 @@ let w: World
 /** Ids in organisation B (and one dashboard in A to aim cross-references from). */
 let b: { folder: string; dash: string; deletedBatch: string; integration: string; dsIntegration: string; dataset: string }
 let a: { folder: string; dash: string }
-let actors: org.OrgCtx[] // A admin, A builder, A viewer: each with the most access its role can hold
+let actors: org.OrgCtx[] // A admin, A editor (a User with an account-wide edit grant), A reader (a User with a view grant)
 let directorA: org.OrgCtx // the director standing in A (A's admin manages datasets too; the matrix covers both)
 
 async function seed() {
@@ -70,9 +70,9 @@ async function seed() {
 
   const aFolder = await make(aCtx, 'folder', null, `A ${tag}`)
   a = { folder: aFolder, dash: await make(aCtx, 'dashboard', aFolder, 'A board') }
-  await w.grant(w.orgA.id, w.aBuilder.id, null, 'edit')
-  await w.grant(w.orgA.id, w.aViewer.id, null, 'view')
-  actors = [aCtx, await w.ctx(w.aBuilder), await w.ctx(w.aViewer)]
+  await w.grant(w.orgA.id, w.aEditor.id, null, 'edit')
+  await w.grant(w.orgA.id, w.aReader.id, null, 'view')
+  actors = [aCtx, await w.ctx(w.aEditor), await w.ctx(w.aReader)]
   directorA = await w.ctx(w.director)
 }
 
@@ -159,13 +159,13 @@ const matrix: Record<string, () => Promise<void>> = {
     expect(foreign).toEqual(await dashboards.setGrants(actors[0]!, a.dash, row('nobody_has_this_name')))
   },
   'orgs.listAccessible': async () => {
-    for (const who of [w.aAdmin, w.aBuilder, w.aViewer]) {
-      const list = await orgs.listAccessible({ id: who.id, username: who.username, role: 'admin' })
+    for (const who of [w.aAdmin, w.aEditor, w.aReader]) {
+      const list = await orgs.listAccessible({ id: who.id, username: who.username })
       expect(list.map((x) => x.org.slug)).toEqual([w.orgA.slug])
       noForeign(list)
     }
-    for (const who of [w.nobody, w.inactive]) expect(await orgs.listAccessible({ id: who.id, username: who.username, role: 'admin' })).toEqual([])
-    const both = await orgs.listAccessible({ id: w.director.id, username: w.director.username, role: 'viewer' })
+    for (const who of [w.nobody, w.inactive]) expect(await orgs.listAccessible({ id: who.id, username: who.username })).toEqual([])
+    const both = await orgs.listAccessible({ id: w.director.id, username: w.director.username })
     expect(both.map((x) => x.org.slug).sort()).toEqual([w.orgB.slug, w.orgA.slug].sort())
     expect(both.every((x) => x.isPlatform)).toBe(true)
   },
@@ -177,14 +177,14 @@ const matrix: Record<string, () => Promise<void>> = {
   },
   'org.requireOrg': async () => {
     const refused = async (who: Person, slug: string) => expect(org.requireOrg(who, slug)).rejects.toBeInstanceOf(NotFound)
-    expect(await org.requireOrg(w.aViewer, w.orgA.slug)).toMatchObject({ role: 'viewer', isPlatform: false, userId: w.aViewer.id })
+    expect(await org.requireOrg(w.aReader, w.orgA.slug)).toMatchObject({ role: 'user', isPlatform: false, userId: w.aReader.id })
     await refused(w.aAdmin, w.orgB.slug)
     await refused(w.bAdmin, w.orgA.slug)
     await refused(w.aAdmin, 'no-such-org')
     await refused(w.nobody, w.orgA.slug)
     await refused(w.inactive, w.orgA.slug)
     await refused({ id: randomUUID(), username: 'ghost' }, w.orgA.slug)
-    await expect(org.requireOrg(w.aViewer, w.orgA.slug, 'dashboards.edit')).rejects.toBeInstanceOf(NotFound)
+    await expect(org.requireOrg(w.aReader, w.orgA.slug, 'dashboards.edit')).rejects.toBeInstanceOf(NotFound)
     for (const slug of [w.orgA.slug, w.orgB.slug]) expect(await org.requireOrg(w.director, slug)).toMatchObject({ role: 'admin', isPlatform: true })
   },
   'org.assertOrgCtx': async () => {
@@ -206,7 +206,7 @@ const matrix: Record<string, () => Promise<void>> = {
   'organisations.update': async () => sameAsMissing((ctx, id) => organisations.update(ctx, as(ctx), id, { name: 'Hacked', status: 'suspended' }), w.orgB.id),
   'users.list': async () => {
     const mine = await users.list(actors[0]!)
-    expect(mine.ok && mine.members.map((m) => m.userId)).toContain(w.aViewer.id)
+    expect(mine.ok && mine.members.map((m) => m.userId)).toContain(w.aReader.id)
     noForeign(mine)
     for (const ctx of actors.slice(1)) expect(await users.list(ctx)).toMatchObject({ ok: false, code: 'not_found' })
   },
@@ -216,17 +216,17 @@ const matrix: Record<string, () => Promise<void>> = {
     const admin = actors[0]!
     const foreign = await users.add(admin, as(admin), input(w.bAdmin.username))
     expect(foreign).toMatchObject({ ok: false, code: 'invalid' })
-    expect(foreign).toEqual(await users.add(admin, as(admin), input(w.aViewer.username)))
+    expect(foreign).toEqual(await users.add(admin, as(admin), input(w.aReader.username)))
     for (const ctx of actors.slice(1)) expect(await users.add(ctx, as(ctx), input('planted.user'))).toMatchObject({ ok: false, code: 'not_found' })
   },
   'users.link': async () => {
     for (const ctx of actors) {
-      expect(await users.link(ctx, as(ctx), { username: w.bAdmin.username, role: 'viewer' })).toMatchObject({ ok: false, code: ctx.role === 'admin' ? 'forbidden' : 'not_found' })
+      expect(await users.link(ctx, as(ctx), { username: w.bAdmin.username, role: 'user' })).toMatchObject({ ok: false, code: ctx.role === 'admin' ? 'forbidden' : 'not_found' })
     }
   },
   'users.update': async () => {
     await sameAsMissing((ctx, id) => users.update(ctx, as(ctx), id, { active: false }), w.bAdmin.id)
-    await sameAsMissing((ctx, id) => users.update(ctx, as(ctx), id, { role: 'viewer' }), w.bAdmin.id)
+    await sameAsMissing((ctx, id) => users.update(ctx, as(ctx), id, { role: 'user' }), w.bAdmin.id)
   },
   'account.resetPassword': async () => sameAsMissing((ctx, id) => account.resetPassword(ctx, as(ctx), id), w.bAdmin.id),
   // Takes the session actor, never an id from the request: A's people can only ever reach their own login.
@@ -292,15 +292,15 @@ const matrix: Record<string, () => Promise<void>> = {
     }
   },
   'settings.set': async () => {
-    const [admin, builder, viewer] = actors as [org.OrgCtx, org.OrgCtx, org.OrgCtx]
+    const [admin, editor, reader] = actors as [org.OrgCtx, org.OrgCtx, org.OrgCtx]
     expect(await settings.set(admin, as(admin), 'org', { dateFormat: 'long' })).toMatchObject({ ok: true })
-    for (const ctx of [builder, viewer]) expect(await settings.set(ctx, as(ctx), 'org', { dateFormat: 'long' })).toMatchObject({ ok: false, code: 'forbidden' })
+    for (const ctx of [editor, reader]) expect(await settings.set(ctx, as(ctx), 'org', { dateFormat: 'long' })).toMatchObject({ ok: false, code: 'forbidden' })
     for (const ctx of actors) {
       expect(await settings.set(ctx, as(ctx), 'system', { dateFormat: 'long' })).toMatchObject({ ok: false, code: 'forbidden' })
       expect(await settings.set(ctx, as(ctx), 'user', { dateFormat: 'DMY' })).toMatchObject({ ok: true })
     }
   },
-  // Datasets (stage 4b-simplify): organisation admins and the director manage them; builders and viewers get not_found. A's admin
+  // Datasets (stage 4b-simplify): organisation admins and the director manage them; Users get not_found. A's admin
   // and the director standing in A both meet B's ids as ids that do not exist (sameAsMissing needs a refusal for every actor,
   // the admin included, and the same answer as a random id).
   'datasets.list': async () => {
@@ -321,7 +321,7 @@ const matrix: Record<string, () => Promise<void>> = {
     await sameAsMissing(make, b.dsIntegration, randomUUID(), [directorA])
   },
   'datasets.update': async () => {
-    const call = (ctx: org.OrgCtx, id: string) => datasets.update(ctx, as(ctx), id, { label: 'Hacked', hiddenRoles: ['viewer'] })
+    const call = (ctx: org.OrgCtx, id: string) => datasets.update(ctx, as(ctx), id, { label: 'Hacked', hiddenRoles: ['user'] })
     await sameAsMissing(call, b.dataset)
     await sameAsMissing(call, b.dataset, randomUUID(), [directorA])
   },
@@ -376,7 +376,7 @@ describe('no repository function returns a password hash', () => {
     const me = as(admin)
     const boss = as(director)
     const tag = randomUUID().slice(0, 8)
-    const added = await users.add(admin, me, { username: `scan.${tag}`, email: `scan.${tag}@example.test`, role: 'builder' })
+    const added = await users.add(admin, me, { username: `scan.${tag}`, email: `scan.${tag}@example.test`, role: 'user' })
     if (!added.ok) throw new Error(added.error)
     const member = added.member.userId
     vi.spyOn(driver, 'connect').mockResolvedValue({})
@@ -424,7 +424,7 @@ describe('no repository function returns a password hash', () => {
       'dashboards.saveVersion': () => dashboards.saveVersion(admin, a.dash, { restore: 1 }, 'x'),
       'dashboards.grants': () => dashboards.grants(admin, a.dash),
       'dashboards.setGrants': () => dashboards.setGrants(admin, a.dash, []),
-      'orgs.listAccessible': () => orgs.listAccessible({ id: w.aAdmin.id, username: w.aAdmin.username, role: 'admin' }),
+      'orgs.listAccessible': () => orgs.listAccessible({ id: w.aAdmin.id, username: w.aAdmin.username }),
       'orgs.listAll': () => orgs.listAll(),
       'org.requireOrg': () => org.requireOrg(w.aAdmin, w.orgA.slug),
       'org.assertOrgCtx': async () => org.assertOrgCtx(admin),
@@ -433,8 +433,8 @@ describe('no repository function returns a password hash', () => {
       'organisations.update': () => organisations.update(director, boss, w.orgA.id, {}),
       'users.list': () => users.list(admin),
       'users.add': async () => added,
-      'users.link': () => users.link(director, boss, { username: w.linkable.username, role: 'viewer' }),
-      'users.update': () => users.update(admin, me, member, { role: 'viewer' }),
+      'users.link': () => users.link(director, boss, { username: w.linkable.username, role: 'user' }),
+      'users.update': () => users.update(admin, me, member, { role: 'admin' }),
       'account.changePassword': () => account.changePassword({ id: member, username: added.member.username }, added.oneTimePassword, 'a-long-new-password'),
       'account.resetPassword': () => account.resetPassword(admin, me, member),
       'account.revokeSessions': () => withSessionVersion(() => account.revokeSessions({ id: member, username: added.member.username })),
@@ -503,7 +503,7 @@ describe('organisation status', () => {
       await status(value)
       for (const who of [w.bAdmin, w.director]) {
         await expect(org.requireOrg(who, w.orgB.slug)).rejects.toBeInstanceOf(NotFound)
-        const list = await orgs.listAccessible({ id: who.id, username: who.username, role: 'admin' })
+        const list = await orgs.listAccessible({ id: who.id, username: who.username })
         expect(list.map((x) => x.org.slug)).not.toContain(w.orgB.slug)
       }
     } finally {

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { LEGACY_ROLE_VALUES } from './legacy-roles'
 
 // The audit writer and the login-time user load, without a database.
 
@@ -95,15 +96,15 @@ describe('writeAudit', () => {
 
 describe('loadUser', () => {
   const row = (role: string) => ({ id: 'u1', username: 'j', email: 'j@example.test', role, is_active: true })
-  it.each([
-    ['admin', null],
-    ['builder', []],
-    ['viewer', []],
-  ])('%s: reads app_users only and gets allowed_projects %o', async (role, allowed) => {
+  // The legacy app_users.role is never read: a stale admin, builder, viewer or even unknown value must not lock anyone out.
+  it.each([...LEGACY_ROLE_VALUES, 'something-else'])('legacy role %s: reads app_users only, signs in, and the user carries no role', async (role) => {
     state.userRow = row(role)
-    expect(await getCurrentUserById('u1')).toMatchObject({ role, allowed_projects: allowed })
+    const user = await getCurrentUserById('u1')
+    expect(user).toMatchObject({ id: 'u1', username: 'j', allowed_projects: [] })
+    expect(user).not.toHaveProperty('role')
     expect(state.legacy).toHaveLength(1)
     expect(state.legacy[0]!.text).toContain('FROM app_users')
     expect(state.legacy[0]!.text).not.toContain('app_user_projects')
+    expect(state.legacy[0]!.text).not.toMatch(/\brole\b/)
   })
 })

@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# migration_014_test.sh.example
+# Proves migration 014 (roles admin|user, grant levels view|edit) and its down on the THROWAWAY database portal_test.
+#
+# RUN AS root:   sudo bash db/test/migration_014_test.sh.example
+# It REBUILDS portal_test up to 013 (REBUILD_UPTO=013: the old three-role shape, no logins), seeds old-shape rows in the
+# two seeded accounts (worldrisk, adars), applies 014, asserts, applies the down, asserts the safe shape.
+# AFTER IT, run the normal rebuild again (sudo bash db/test/rebuild_portal_test.sh.example): this leaves portal_test on the
+# OLD shape (the down was the last step) and without .env.test passwords for pnpm test:db.
+#
+# Seeds are written as postgres (a superuser bypasses row security; the migration itself runs as portal_test_owner and has to
+# set the account context, exactly as on the real database). Refuses any database but portal_test. Prints PASS/FAIL per
+# check and ends with "migration_014_test: R assertions run, N passed, M FAILED"; exit code 1 on any failure. A psql error
+# outside a check that expects one stops the run at once with "ABORTED during: <step>" and no summary line.
+
+set -euo pipefail
+set +x
+export LC_ALL=C LANG=C # an unset locale makes the perl psql wrapper print warnings
+if [[ $EUID -ne 0 ]]; then echo "Run as root: sudo bash $0" >&2; exit 1; fi
+unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGSERVICE PGOPTIONS PGPASSWORD PGPASSFILE
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO"
+DB=portal_test
+as_postgres() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
+as_owner() { runuser -u postgres -- env PGOPTIONS='-c role=portal_test_owner' psql -X -q -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
+val() { as_postgres -tAc "$1"; }
+
+PASS=0; FAIL=0
+TOTAL=38 # assertions in this file; change it when one is added or removed
+STEP="setup"; COMPLETE=0
+LOG="$(mktemp)" # output of the calls whose messages are checked
+on_exit() {
+  local rc=$?
+  rm -f -- "$LOG"
+  if [[ $COMPLETE -ne 1 ]]; then
+    echo >&2
+    echo "migration_014_test: ABORTED during: $STEP (exit $rc). Only $((PASS+FAIL)) of $TOTAL assertions ran. This is NOT a result." >&2
+    [[ $rc -ne 0 ]] || rc=1
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+die() { echo "ERROR: $*" >&2; exit 1; }
+expect() { # label, sql, expected
+  local got; got="$(val "$2" | tr '\n' ' ' | sed 's/ *$//')"
+  if [[ "$got" == "$3" ]]; then PASS=$((PASS+1)); echo "PASS  $1"; else FAIL=$((FAIL+1)); echo "FAIL  $1  <-- expected '$3', got '$got'"; fi
+}
+expect_error() { # label, regex, sql (run as postgres, so row security hides no row; must fail)
+  if as_postgres -c "$3" >"$LOG" 2>&1; then FAIL=$((FAIL+1)); echo "FAIL  $1  <-- succeeded, an error was expected"
+  elif grep 'ERROR:' "$LOG" | grep -Eq -- "$2"; then PASS=$((PASS+1)); echo "PASS  $1"
+  else FAIL=$((FAIL+1)); echo "FAIL  $1  <-- wrong error:"; cat "$LOG"; fi
+}
+
+STEP="rebuild up to 013"
+echo "== rebuild portal_test up to 013 (old role shape)"
+REBUILD_UPTO=013 bash db/test/rebuild_portal_test.sh.example "$DB" >/dev/null
+[[ "$(val 'SELECT current_database()')" == "portal_test" ]] || { echo "REFUSING: not portal_test" >&2; exit 1; }
+expect "start: role CHECK still names builder" "SELECT (pg_get_constraintdef(oid) LIKE '%builder%')::text FROM pg_constraint WHERE conname='app_memberships_role_check'" "true"
+
+STEP="014 pre-check"
+echo "== pre-check: 014 refuses a database without an admin (nothing changed)"
+if as_owner -f db/migrations/014_roles_admin_user.sql.example >"$LOG" 2>&1; then
+  FAIL=$((FAIL+1)); echo "FAIL  014 ran on a database without any admin"
+elif grep -q "no active admin" "$LOG"; then PASS=$((PASS+1)); echo "PASS  014 refuses without an admin"
+else cat "$LOG" >&2; die "014 failed for another reason than the missing admin"; fi
+expect "refusal changed nothing (still old CHECK)" "SELECT (pg_get_constraintdef(oid) LIKE '%builder%')::text FROM pg_constraint WHERE conname='app_memberships_role_check'" "true"
+
+STEP="seed"
+echo "== seed old-shape rows (as postgres)"
+as_postgres <<'SQL'
+-- logins: legacy role = membership role
+INSERT INTO app_users (username, email, hashed_password, role) VALUES
+  ('m_admin_wr','m_admin_wr@example.test','x','admin'), ('m_builder_wr','m_builder_wr@example.test','x','builder'), ('m_viewer_wr','m_viewer_wr@example.test','x','viewer'),
+  ('m_admin_ad','m_admin_ad@example.test','x','admin'), ('m_builder_ad','m_builder_ad@example.test','x','builder'), ('m_viewer_ad','m_viewer_ad@example.test','x','viewer');
+INSERT INTO app_memberships (org_id, user_id, role)
+  SELECT o.id, u.id, split_part(u.username, '_', 2) FROM app_users u
+    JOIN app_orgs o ON o.slug = CASE split_part(u.username, '_', 3) WHEN 'wr' THEN 'worldrisk' ELSE 'adars' END
+   WHERE u.username LIKE 'm\_%' ESCAPE '\';
+-- three folders per account; every member gets view, edit and manage, one per folder
+INSERT INTO app_content_nodes (org_id, kind, name) SELECT o.id, 'folder', 'f' || g FROM app_orgs o, generate_series(1, 3) g;
+INSERT INTO app_grants (org_id, user_id, node_id, access)
+  SELECT m.org_id, m.user_id, n.id, (ARRAY['view','edit','manage'])[substr(n.name, 2)::int]
+    FROM app_memberships m JOIN app_content_nodes n ON n.org_id = m.org_id;
+-- datasets and fields with every hidden_roles combination
+INSERT INTO app_integrations (org_id, kind, name, host, port, database) SELECT id, 'postgres', 'i', 'localhost', 5432, 'x' FROM app_orgs;
+INSERT INTO app_datasets (org_id, integration_id, key, label, relation, hidden_roles)
+  SELECT i.org_id, i.id, 'd' || c.n, 'D' || c.n, 'rel', c.h
+    FROM app_integrations i, (VALUES (1, ARRAY[]::text[]), (2, ARRAY['builder']), (3, ARRAY['viewer']), (4, ARRAY['builder','viewer']),
+                                     (5, ARRAY['admin']), (6, ARRAY['admin','builder']), (7, ARRAY['admin','viewer']), (8, ARRAY['admin','builder','viewer'])) AS c(n, h)
+   WHERE i.name = 'i'; -- not the managed integration 011 left in each account: (org_id, key) must be unique
+INSERT INTO app_dataset_fields (org_id, dataset_id, column_name, label, type, hidden_roles)
+  SELECT d.org_id, d.id, 'c' || d.key, 'C', 'text', d.hidden_roles FROM app_datasets d;
+-- an account with no members (added last: no folders, integrations or datasets)
+INSERT INTO app_orgs (slug, name) VALUES ('m-empty', 'Empty account');
+-- the "before" copies for the no-widening checks
+CREATE TABLE zz_before_grants AS SELECT org_id, user_id, node_id, access FROM app_grants;
+CREATE TABLE zz_before_ds     AS SELECT id, hidden_roles FROM app_datasets;
+CREATE TABLE zz_before_f      AS SELECT org_id, dataset_id, column_name, hidden_roles FROM app_dataset_fields;
+CREATE TABLE zz_before_mem    AS SELECT org_id, user_id, role FROM app_memberships;
+SQL
+expect "seeded: 6 memberships, 18 grants, 16 datasets, 16 fields, 3 accounts, 1 without members" "SELECT (SELECT count(*) FROM app_memberships)||'/'||(SELECT count(*) FROM app_grants)||'/'||(SELECT count(*) FROM app_datasets)||'/'||(SELECT count(*) FROM app_dataset_fields)||'/'||(SELECT count(*) FROM app_orgs)||'/'||(SELECT count(*) FROM app_orgs o WHERE NOT EXISTS (SELECT 1 FROM app_memberships m WHERE m.org_id = o.id))" "6/18/16/16/3/1"
+
+STEP="apply 014"
+echo "== apply 014 (as portal_test_owner); the report lines are shown below"
+REPORT="$(as_owner -f db/migrations/014_roles_admin_user.sql.example 2>&1)" || { echo "$REPORT" >&2; die "014 did not apply"; }
+echo "$REPORT" | grep -E "014:|membership \||legacy \|" | head -40
+PASS=$((PASS+1)); echo "PASS  014 applied (its own assertion block passed)"
+STEP="assertions after 014"
+
+expect "memberships: only admin and user" "SELECT string_agg(role||':'||n, ',' ORDER BY role) FROM (SELECT role, count(*) n FROM app_memberships GROUP BY 1) s" "admin:2,user:4"
+expect "legacy app_users.role: only admin and user" "SELECT string_agg(role||':'||n, ',' ORDER BY role) FROM (SELECT role, count(*) n FROM app_users WHERE username LIKE 'm\_%' GROUP BY 1) s" "admin:2,user:4"
+expect "admins unchanged (same user ids)" "SELECT count(*) FROM app_memberships a JOIN zz_before_mem b USING (org_id, user_id) WHERE (a.role='admin') <> (b.role='admin')" "0"
+expect "nobody promoted: no admin that was not an admin" "SELECT count(*) FROM app_memberships a JOIN zz_before_mem b USING (org_id, user_id) WHERE a.role='admin' AND b.role<>'admin'" "0"
+expect "no grant added or removed" "SELECT (SELECT count(*) FROM app_grants)||'/'||(SELECT count(*) FROM zz_before_grants)" "18/18"
+expect "no manage grant left; only view and edit" "SELECT string_agg(access||':'||n, ',' ORDER BY access) FROM (SELECT access, count(*) n FROM app_grants GROUP BY 1) s" "edit:8,view:10"
+expect "viewers: all three grants are view" "SELECT string_agg(DISTINCT g.access, ',') FROM app_grants g JOIN app_users u ON u.id = g.user_id WHERE u.username LIKE 'm\_viewer\_%' ESCAPE '\'" "view"
+expect "builders: view stays view, edit stays edit, manage becomes edit" "SELECT string_agg(n.name||'='||g.access, ',' ORDER BY n.name) FROM app_grants g JOIN app_users u ON u.id = g.user_id JOIN app_content_nodes n ON n.id = g.node_id WHERE u.username = 'm_builder_wr'" "f1=view,f2=edit,f3=edit"
+expect "admins: manage becomes edit, view and edit unchanged" "SELECT string_agg(n.name||'='||g.access, ',' ORDER BY n.name) FROM app_grants g JOIN app_users u ON u.id = g.user_id JOIN app_content_nodes n ON n.id = g.node_id WHERE u.username = 'm_admin_wr'" "f1=view,f2=edit,f3=edit"
+expect "no grant wider than before (rank view<edit<manage)" "SELECT count(*) FROM app_grants a JOIN zz_before_grants b USING (org_id, user_id, node_id) WHERE (CASE a.access WHEN 'view' THEN 1 ELSE 2 END) > (CASE b.access WHEN 'view' THEN 1 WHEN 'edit' THEN 2 ELSE 3 END)" "0"
+expect "datasets hidden never widened (hidden from builder OR viewer => hidden from user)" "SELECT count(*) FROM app_datasets a JOIN zz_before_ds b USING (id) WHERE (b.hidden_roles && ARRAY['builder','viewer']) AND NOT ('user' = ANY (a.hidden_roles))" "0"
+expect "fields hidden never widened" "SELECT count(*) FROM app_dataset_fields a JOIN zz_before_f b USING (org_id, dataset_id, column_name) WHERE (b.hidden_roles && ARRAY['builder','viewer']) AND NOT ('user' = ANY (a.hidden_roles))" "0"
+expect "nothing newly hidden from user that was visible to both" "SELECT count(*) FROM app_datasets a JOIN zz_before_ds b USING (id) WHERE 'user' = ANY (a.hidden_roles) AND NOT (b.hidden_roles && ARRAY['builder','viewer'])" "0"
+expect "admin hiding preserved" "SELECT count(*) FROM app_datasets a JOIN zz_before_ds b USING (id) WHERE ('admin' = ANY (a.hidden_roles)) <> ('admin' = ANY (b.hidden_roles))" "0"
+expect "hidden_roles only name admin or user" "SELECT count(*) FROM app_datasets WHERE NOT (hidden_roles <@ ARRAY['admin','user']) " "0"
+expect "builder-only hidden dataset is now hidden from user (2 accounts)" "SELECT count(*) FROM app_datasets WHERE key='d2' AND hidden_roles = ARRAY['user']" "2"
+expect "viewer-only hidden dataset is now hidden from user (2 accounts)" "SELECT count(*) FROM app_datasets WHERE key='d3' AND hidden_roles = ARRAY['user']" "2"
+expect "one audit row per account, counts only" "SELECT count(*) FROM app_audit_log WHERE action='migration.roles_to_user' AND org_id IS NOT NULL AND user_id IS NULL AND NOT (detail ? 'username')" "3"
+expect "default role of a new login is user" "SELECT (column_default LIKE '''user''%')::text FROM information_schema.columns WHERE table_name='app_users' AND column_name='role'" "true"
+expect "row security enabled and forced as before (all tenant tables)" "SELECT count(*) FROM pg_class WHERE relname IN ('app_memberships','app_grants','app_content_nodes','app_datasets','app_dataset_fields','app_integrations') AND relrowsecurity AND relforcerowsecurity" "6"
+expect_error "old role builder refused" "app_memberships_role_check" "UPDATE app_memberships SET role='builder'"
+expect_error "old role viewer refused" "app_memberships_role_check" "UPDATE app_memberships SET role='viewer'"
+expect_error "grant level manage refused" "app_grants_access_check" "UPDATE app_grants SET access='manage'"
+expect_error "legacy role viewer refused" "app_users_role_check" "UPDATE app_users SET role='viewer' WHERE username='m_admin_wr'"
+if as_owner -f db/migrations/014_roles_admin_user.sql.example >"$LOG" 2>&1; then FAIL=$((FAIL+1)); echo "FAIL  second 014 run was not refused"
+elif grep -q "already applied" "$LOG"; then PASS=$((PASS+1)); echo "PASS  014 run twice is refused with 'already applied'"
+else cat "$LOG" >&2; die "the second 014 run failed for another reason than 'already applied'"; fi
+
+STEP="apply the 014 down"
+echo "== apply the down (as portal_test_owner)"
+as_owner -f db/migrations/014_roles_admin_user.down.sql.example >"$LOG" 2>&1 || { cat "$LOG" >&2; die "the 014 down did not apply"; }
+grep -E "014 down:" "$LOG"
+PASS=$((PASS+1)); echo "PASS  down applied (its own assertion block passed)"
+STEP="assertions after the down"
+expect "down: memberships admin kept, everyone else viewer" "SELECT string_agg(role||':'||n, ',' ORDER BY role) FROM (SELECT role, count(*) n FROM app_memberships GROUP BY 1) s" "admin:2,viewer:4"
+expect "down: nobody became builder or admin" "SELECT count(*) FROM app_memberships a JOIN zz_before_mem b USING (org_id, user_id) WHERE a.role='admin' AND b.role<>'admin'" "0"
+expect "down: grants stay view/edit (nothing widened again)" "SELECT count(*) FROM app_grants a JOIN zz_before_grants b USING (org_id, user_id, node_id) WHERE (CASE a.access WHEN 'view' THEN 1 WHEN 'edit' THEN 2 ELSE 3 END) > (CASE b.access WHEN 'view' THEN 1 WHEN 'edit' THEN 2 ELSE 3 END)" "0"
+expect "down: hidden from user -> hidden from builder and viewer" "SELECT count(*) FROM app_datasets WHERE key='d2' AND hidden_roles = ARRAY['builder','viewer']" "2"
+expect "down: legacy roles admin or viewer, default viewer" "SELECT (SELECT string_agg(DISTINCT role::text, ',' ORDER BY role::text) FROM app_users WHERE username LIKE 'm\_%' ESCAPE '\')||'/'||(SELECT (column_default LIKE '''viewer''%')::text FROM information_schema.columns WHERE table_name='app_users' AND column_name='role')" "admin,viewer/true"
+expect "down: CHECKs back to three roles and three grant levels" "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint WHERE conname IN ('app_memberships_role_check','app_users_role_check') AND pg_get_constraintdef(oid) LIKE '%builder%'" "app_memberships_role_check,app_users_role_check"
+expect "down: grant CHECK names manage again" "SELECT (pg_get_constraintdef(oid) LIKE '%manage%')::text FROM pg_constraint WHERE conname='app_grants_access_check'" "true"
+
+STEP="cleanup"
+as_postgres -c "DROP TABLE zz_before_grants, zz_before_ds, zz_before_f, zz_before_mem"
+echo
+echo "portal_test is now on the OLD shape. Run: sudo bash db/test/rebuild_portal_test.sh.example"
+STEP="assertion count"
+[[ $((PASS+FAIL)) -eq $TOTAL ]] || die "$((PASS+FAIL)) assertions ran, $TOTAL expected"
+COMPLETE=1
+echo "migration_014_test: $((PASS+FAIL)) assertions run, $PASS passed, $FAIL FAILED"
+[[ $FAIL -eq 0 ]]

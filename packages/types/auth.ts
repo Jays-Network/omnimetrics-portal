@@ -1,23 +1,24 @@
-export type Role = 'admin' | 'builder' | 'viewer'
+/** The role a person holds IN ONE ACCOUNT (app_memberships.role). There is no global role. */
+export type Role = 'admin' | 'user'
 
-export const ROLES: readonly Role[] = ['admin', 'builder', 'viewer'] as const
+export const ROLES: readonly Role[] = ['admin', 'user'] as const
 
 /**
  * The authenticated user as exposed to the client (GET /api/auth/me).
- * allowed_projects is null ONLY for role 'admin' (no folder_name filter).
- * For builder/viewer it is currently always [] (sees nothing): tracking scope
- * is per organisation and is loaded on demand from the tracking stage on.
+ * There is NO global role: a person's role is per account (app_memberships) and is read by requireOrg.
+ * The legacy app_users.role column is never read for access.
+ * allowed_projects is always [] here: tracking scope is per organisation and is loaded on demand
+ * from the tracking stage on (nothing reads this field today).
  */
 export interface User {
   id: string
   username: string
   email: string
-  role: Role
   allowed_projects: string[] | null
 }
 
 /**
- * Claims carried in the omnimetrics_token JWT. Identity only: role, is_active
+ * Claims carried in the omnimetrics_token JWT. Identity only: is_active
  * and allowed_projects are always loaded from the database by requireAuth().
  */
 export interface JWTPayload {

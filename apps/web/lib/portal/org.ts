@@ -1,7 +1,7 @@
 import { cache } from 'react'
 import { cookies } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
-import type { Capability, OrgAccess, Role, User } from '@omnimetrics/types'
+import type { Capability, OrgAccess, User } from '@omnimetrics/types'
 import { getCurrentUser } from '@/lib/auth'
 import { getPortal, type Portal } from './index'
 import { PREVIEW_COOKIE, parsePreview, reduceAccess, type PreviewRole } from './preview'
@@ -17,9 +17,9 @@ export interface PortalPageContext {
   preview: PreviewRole | null
 }
 
-const accessibleFor = cache(async (id: string, username: string, role: Role) => {
+const accessibleFor = cache(async (id: string, username: string) => {
   const portal = await getPortal()
-  return { portal, accessible: await portal.orgs.listAccessible({ id, username, role }) }
+  return { portal, accessible: await portal.orgs.listAccessible({ id, username }) }
 })
 
 /**
@@ -28,7 +28,7 @@ const accessibleFor = cache(async (id: string, username: string, role: Role) => 
  * Shared by pages (requirePortalUser) and route handlers.
  */
 export async function resolveAccess(user: User): Promise<Omit<PortalPageContext, 'user'>> {
-  const { portal, accessible: real } = await accessibleFor(user.id, user.username, user.role)
+  const { portal, accessible: real } = await accessibleFor(user.id, user.username)
   const preview = portal.mode === 'mock' ? parsePreview((await cookies()).get(PREVIEW_COOKIE)?.value) : null
   return { portal, real, preview, accessible: preview ? real.map((a) => reduceAccess(a, preview)) : real }
 }

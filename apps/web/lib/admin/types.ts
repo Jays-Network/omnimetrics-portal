@@ -82,18 +82,18 @@ export const AddUserSchema = z.object({
   op: z.literal('add'),
   username: z.string().trim().min(3).max(40).regex(/^[a-z0-9._-]+$/, 'Lower-case letters, digits . _ -'),
   email: z.string().trim().email().max(120),
-  role: z.enum(['admin', 'builder', 'viewer']),
+  role: z.enum(['admin', 'user']),
 }).strict()
 /** Director only: an existing login joins this organisation. */
 export const LinkUserSchema = z.object({
   op: z.literal('link'),
   username: z.string().trim().min(1).max(100),
-  role: z.enum(['admin', 'builder', 'viewer']),
+  role: z.enum(['admin', 'user']),
 }).strict()
 export const UserPatchSchema = z.object({
   op: z.literal('update'),
   userId: z.string().max(40),
-  role: z.enum(['admin', 'builder', 'viewer']).optional(),
+  role: z.enum(['admin', 'user']).optional(),
   active: z.boolean().optional(),
   trackingFolders: z.array(z.string().max(80)).max(50).optional(),
 }).strict()

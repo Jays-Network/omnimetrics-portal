@@ -1,0 +1,318 @@
+-- 014_roles_admin_user.sql.example
+-- Roles become Admin and User; grant levels become view and edit (M5 stage 5b; docs/PLAN_ACCOUNTS.md sections C2, D1, G2;
+-- Jay's rulings 1 and 7 of 2026-12-09: "Builder" goes, existing builders and viewers become Users, nobody is ever promoted).
+-- NOT APPLIED BY CLAUDE. Run it on the throwaway portal_test first (docs/M5_APPLY_CHECKLIST.md section 6 and
+-- db/test/migration_014_test.sh.example), read the printed report, and only then on the real database.
+--
+-- RUN AS:  portal_owner (owner_role, the table owner), in the portal database omnimetrics_portal. After 013 (and 010).
+--   psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/014_roles_admin_user.sql.example 2>&1 | tee 014_report.txt
+--   KEEP THE OUTPUT (014_report.txt): it is the only record of who was a builder and who was a viewer. NOTICE lines go to
+--   stderr, hence `2>&1`. The same list is also printed as a result set at the end.
+--   Optional: -v allow_empty=1   ONLY for a brand-new empty throwaway database (the pre-check below otherwise refuses).
+-- Rollback: 014_roles_admin_user.down.sql.example (it CANNOT restore who was a builder; see its header).
+-- The app release that knows admin/user ships in the same window (the stage 2 app cannot run on this shape, and this
+-- shape cannot be read by the old app): same cut-over rule as 010.
+--
+-- WHAT IT DOES (one transaction; FORCE ROW LEVEL SECURITY binds the owner, so the data steps set the account context
+-- per account, exactly as 009 does):
+--   0. Pre-checks: 005-010 and 013 applied; 014 not applied yet; app_users holds at least one ACTIVE admin (else it refuses,
+--      so a database whose admins are missing is never converted blindly).
+--   A. DROPS the four old role CHECKs and the grant-level CHECK, so that the new values can be written. (The data steps
+--      below need this: 'user' and the new hidden_roles values are refused by the old CHECKs.)
+--   B. Data, per account, in THIS order (grants must be read with the OLD roles, so they go first):
+--        (1) grants: a viewer's edit/manage becomes view (otherwise merging builder and viewer into User would WIDEN every
+--            viewer who had an unused edit grant, which today's code ignores); a builder's manage becomes edit; an
+--            admin's manage becomes edit (the level disappears; admins need no grant rows). Nothing ever gets wider.
+--        (2) memberships: builder and viewer become user; admin stays admin.
+--        (3) hidden_roles on datasets and on dataset fields: builder and viewer collapse into user. A dataset or field
+--            hidden from EITHER of the two becomes hidden from user: nobody sees more (the count of NARROWED ones, the
+--            ones that were hidden from only one of the two, is printed).
+--      then, once for the whole database:
+--        (4) the legacy app_users.role the same way (builder and viewer become user; admin stays).
+--      "admin" is NEVER produced from another value: no builder or viewer is promoted. Jay promotes by hand afterwards.
+--   C. ADDS the new CHECKs: app_memberships_role_check admin|user; app_datasets_hidden_roles_check and
+--      app_dataset_fields_hidden_roles_check <@ ARRAY['admin','user']; app_users_role_check admin|user with default 'user';
+--      app_grants_access_check view|edit. (ADD CONSTRAINT checks every existing row of every account.)
+--   D. Assertions (010 and 013 style): the CHECKs have the new definitions; admins before = admins after (memberships per
+--      account and legacy rows); no grant is wider than before; hidden_roles never widened; row security enabled AND
+--      forced exactly as before; no table or column privilege changed for ANY role (the ACLs are compared as text).
+--      Any failure aborts the whole file; nothing is committed.
+--   One audit row per account (org_id = that account, user_id NULL, action migration.roles_to_user, counts only) and the
+--   list of every converted username with its old role.
+-- No table, column, policy, function or grant is added or removed. RLS is untouched.
+--
+-- CHECKS AFTER RUNNING:
+--   SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+--     WHERE conname IN ('app_memberships_role_check','app_datasets_hidden_roles_check','app_dataset_fields_hidden_roles_check','app_users_role_check','app_grants_access_check') ORDER BY 1;
+--     -- admin|user, <@ ARRAY[admin,user] (twice), admin|user, view|edit
+--   SELECT role, count(*) FROM app_users GROUP BY 1;                   -- only admin and user
+--   SELECT column_default FROM information_schema.columns WHERE table_name='app_users' AND column_name='role';   -- 'user'::character varying
+--   -- as a role with an account context (set app.org_id first): SELECT role, count(*) FROM app_memberships GROUP BY 1;  -- admin, user
+--   -- as a role with an account context: SELECT access, count(*) FROM app_grants GROUP BY 1;                           -- view, edit
+--   SELECT action, org_id, detail FROM app_audit_log WHERE action = 'migration.roles_to_user';  -- one row per account (as postgres: RLS)
+
+\if :{?allow_empty}
+\else
+    \set allow_empty 0
+\endif
+
+BEGIN;
+
+SELECT set_config('app.migr_allow_empty', :'allow_empty', true);
+
+-- ---- 0. pre-checks and the "before" snapshot of row security and privileges -------------------------------------------
+DO $$
+DECLARE
+    def text;
+    snap text;
+BEGIN
+    IF to_regclass('app_memberships') IS NULL OR to_regclass('app_grants') IS NULL OR to_regclass('app_datasets') IS NULL
+       OR to_regclass('app_dataset_fields') IS NULL THEN
+        RAISE EXCEPTION '014: apply 005 to 007 first (a table is missing)';
+    END IF;
+    IF to_regprocedure('app_is_platform()') IS NULL THEN
+        RAISE EXCEPTION '014: apply 010 first (row security and the account context functions are missing)';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'app_dataset_fields' AND column_name = 'listed') THEN
+        RAISE EXCEPTION '014: apply 013 first (app_dataset_fields.listed is missing)';
+    END IF;
+
+    SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint
+     WHERE conname = 'app_memberships_role_check' AND conrelid = 'app_memberships'::regclass;
+    IF def IS NULL THEN RAISE EXCEPTION '014: app_memberships_role_check not found'; END IF;
+    IF def NOT LIKE '%builder%' THEN
+        RAISE EXCEPTION '014: already applied (app_memberships_role_check no longer names builder). Nothing was changed.';
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM app_users WHERE role = 'admin' AND is_active) THEN
+        IF current_setting('app.migr_allow_empty') = '1' AND NOT EXISTS (SELECT 1 FROM app_users) THEN
+            RAISE NOTICE '014: app_users is EMPTY and allow_empty=1: continuing (a brand-new throwaway database only)';
+        ELSE
+            RAISE EXCEPTION '014: app_users has no active admin. Refusing to convert roles on a database without one. Nothing was changed.';
+        END IF;
+    END IF;
+
+    -- Row security and every table and column privilege of the app_* tables, as text, to compare at the end.
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity || '|acl=' || coalesce(c.relacl::text, '') AS x
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    PERFORM set_config('app.migr014_acl', snap, true);
+    -- legacy admins and admin memberships before (all accounts)
+    PERFORM set_config('app.migr014_legacy_admins', (SELECT count(*) FROM app_users WHERE role = 'admin')::text, true);
+END $$;
+
+-- ---- A. drop the old CHECKs so the new values can be written ----------------------------------------------------------
+ALTER TABLE app_memberships        DROP CONSTRAINT app_memberships_role_check;
+ALTER TABLE app_datasets           DROP CONSTRAINT app_datasets_hidden_roles_check;
+ALTER TABLE app_dataset_fields     DROP CONSTRAINT app_dataset_fields_hidden_roles_check;
+ALTER TABLE app_users              DROP CONSTRAINT app_users_role_check;
+ALTER TABLE app_grants             DROP CONSTRAINT app_grants_access_check;
+
+-- ---- B. data: one account at a time, grants first -----------------------------------------------------------------------
+DO $$
+DECLARE
+    o record;
+    u record;
+    rep text := '';
+    all_admins_before bigint := 0;
+    all_admins_after  bigint := 0;
+    -- memberships by OLD role
+    m_admin int; m_builder int; m_viewer int; m_user int;
+    m_admin_after int; m_user_after int; m_left int;
+    -- grants before (by level, and by the holder's OLD role)
+    g_total int; g_view int; g_edit int; g_manage int;
+    g_viewer_edit int; g_viewer_manage int; g_builder_manage int; g_admin_manage int;
+    g_total_after int; g_view_after int; g_edit_after int; g_manage_after int;
+    -- datasets and fields
+    ds_total int; ds_changed int; ds_narrowed int; f_total int; f_changed int; f_narrowed int; hidden_left int;
+    legacy_converted int;
+BEGIN
+    FOR o IN SELECT id, slug, name FROM app_orgs ORDER BY slug LOOP
+        -- the account context for this account (FORCE ROW LEVEL SECURITY binds the owner too)
+        PERFORM set_config('app.org_id', o.id::text, true);
+
+        -- ---- before
+        SELECT count(*) FILTER (WHERE role = 'admin'), count(*) FILTER (WHERE role = 'builder'),
+               count(*) FILTER (WHERE role = 'viewer'), count(*) FILTER (WHERE role = 'user')
+          INTO m_admin, m_builder, m_viewer, m_user
+          FROM app_memberships WHERE org_id = o.id;
+        all_admins_before := all_admins_before + m_admin;
+
+        SELECT count(*), count(*) FILTER (WHERE g.access = 'view'), count(*) FILTER (WHERE g.access = 'edit'),
+               count(*) FILTER (WHERE g.access = 'manage'),
+               count(*) FILTER (WHERE m.role = 'viewer'  AND g.access = 'edit'),
+               count(*) FILTER (WHERE m.role = 'viewer'  AND g.access = 'manage'),
+               count(*) FILTER (WHERE m.role = 'builder' AND g.access = 'manage'),
+               count(*) FILTER (WHERE m.role = 'admin'   AND g.access = 'manage')
+          INTO g_total, g_view, g_edit, g_manage, g_viewer_edit, g_viewer_manage, g_builder_manage, g_admin_manage
+          FROM app_grants g JOIN app_memberships m ON m.org_id = g.org_id AND m.user_id = g.user_id
+         WHERE g.org_id = o.id;
+        IF g_total <> (SELECT count(*) FROM app_grants WHERE org_id = o.id) THEN
+            RAISE EXCEPTION '014: % has grants without a membership (cannot happen under the composite FK)', o.slug;
+        END IF;
+
+        SELECT count(*), count(*) FILTER (WHERE (('builder' = ANY (hidden_roles)) <> ('viewer' = ANY (hidden_roles))) AND NOT ('user' = ANY (hidden_roles)))
+          INTO ds_total, ds_narrowed FROM app_datasets WHERE org_id = o.id AND hidden_roles && ARRAY['builder', 'viewer']::text[];
+        SELECT count(*), count(*) FILTER (WHERE (('builder' = ANY (hidden_roles)) <> ('viewer' = ANY (hidden_roles))) AND NOT ('user' = ANY (hidden_roles)))
+          INTO f_total, f_narrowed FROM app_dataset_fields WHERE org_id = o.id AND hidden_roles && ARRAY['builder', 'viewer']::text[];
+
+        -- ---- (1) grants (the OLD roles are still in app_memberships)
+        UPDATE app_grants g SET access = 'view'
+          FROM app_memberships m
+         WHERE g.org_id = o.id AND m.org_id = g.org_id AND m.user_id = g.user_id
+           AND m.role = 'viewer' AND g.access IN ('edit', 'manage');
+        UPDATE app_grants g SET access = 'edit'
+          FROM app_memberships m
+         WHERE g.org_id = o.id AND m.org_id = g.org_id AND m.user_id = g.user_id
+           AND m.role IN ('builder', 'admin') AND g.access = 'manage';
+
+        -- ---- (2) memberships (the list of who was what is printed first, then the rows change)
+        FOR u IN SELECT us.username, m.role, m.is_active
+                   FROM app_memberships m JOIN app_users us ON us.id = m.user_id
+                  WHERE m.org_id = o.id AND m.role IN ('builder', 'viewer') ORDER BY us.username LOOP
+            RAISE NOTICE '014: %  % : % -> user%', o.slug, u.username, u.role, CASE WHEN u.is_active THEN '' ELSE ' (inactive)' END;
+            rep := rep || format('membership | %s | %s | %s -> user%s', o.slug, u.username, u.role, CASE WHEN u.is_active THEN '' ELSE ' (inactive)' END) || E'\n';
+        END LOOP;
+        UPDATE app_memberships SET role = 'user' WHERE org_id = o.id AND role IN ('builder', 'viewer');
+
+        -- ---- (3) hidden_roles: builder or viewer (either) collapses into user; admin is kept as it is
+        UPDATE app_datasets SET hidden_roles = ARRAY(
+                   SELECT r FROM unnest(ARRAY['admin', 'user']::text[]) AS r
+                    WHERE (r = 'admin' AND 'admin' = ANY (hidden_roles))
+                       OR (r = 'user' AND hidden_roles && ARRAY['builder', 'viewer', 'user']::text[]))
+         WHERE org_id = o.id AND hidden_roles && ARRAY['builder', 'viewer']::text[];
+        GET DIAGNOSTICS ds_changed = ROW_COUNT;
+        UPDATE app_dataset_fields SET hidden_roles = ARRAY(
+                   SELECT r FROM unnest(ARRAY['admin', 'user']::text[]) AS r
+                    WHERE (r = 'admin' AND 'admin' = ANY (hidden_roles))
+                       OR (r = 'user' AND hidden_roles && ARRAY['builder', 'viewer', 'user']::text[]))
+         WHERE org_id = o.id AND hidden_roles && ARRAY['builder', 'viewer']::text[];
+        GET DIAGNOSTICS f_changed = ROW_COUNT;
+
+        -- ---- after, and the per-account assertions
+        SELECT count(*) FILTER (WHERE role = 'admin'), count(*) FILTER (WHERE role = 'user'),
+               count(*) FILTER (WHERE role NOT IN ('admin', 'user'))
+          INTO m_admin_after, m_user_after, m_left FROM app_memberships WHERE org_id = o.id;
+        all_admins_after := all_admins_after + m_admin_after;
+        IF m_admin_after <> m_admin THEN RAISE EXCEPTION '014: % admins changed (% before, % after)', o.slug, m_admin, m_admin_after; END IF;
+        IF m_left <> 0 THEN RAISE EXCEPTION '014: % memberships still hold an old role', o.slug; END IF;
+        IF m_user_after <> m_user + m_builder + m_viewer THEN RAISE EXCEPTION '014: % user count is wrong', o.slug; END IF;
+
+        SELECT count(*), count(*) FILTER (WHERE access = 'view'), count(*) FILTER (WHERE access = 'edit'), count(*) FILTER (WHERE access = 'manage')
+          INTO g_total_after, g_view_after, g_edit_after, g_manage_after FROM app_grants WHERE org_id = o.id;
+        IF g_total_after <> g_total THEN RAISE EXCEPTION '014: % a grant was added or removed', o.slug; END IF;
+        IF g_manage_after <> 0 THEN RAISE EXCEPTION '014: % a manage grant is left', o.slug; END IF;
+        -- no grant wider than before: view only grows by the viewers' demoted grants, edit only loses them and gains the old manage grants
+        IF g_view_after <> g_view + g_viewer_edit + g_viewer_manage THEN RAISE EXCEPTION '014: % view grants do not add up', o.slug; END IF;
+        IF g_edit_after <> g_edit - g_viewer_edit + g_builder_manage + g_admin_manage THEN RAISE EXCEPTION '014: % edit grants do not add up (a grant got wider?)', o.slug; END IF;
+
+        SELECT (SELECT count(*) FROM app_datasets WHERE org_id = o.id AND NOT (hidden_roles <@ ARRAY['admin', 'user']::text[]))
+             + (SELECT count(*) FROM app_dataset_fields WHERE org_id = o.id AND NOT (hidden_roles <@ ARRAY['admin', 'user']::text[]))
+          INTO hidden_left;
+        IF hidden_left <> 0 THEN RAISE EXCEPTION '014: % hidden_roles still name an old role', o.slug; END IF;
+
+        -- ---- the report for this account
+        RAISE NOTICE '014: % (%): members before: admin %, builder %, viewer %, user % | converted to user: % | grants: % in total; viewer edit->view %, viewer manage->view %, builder manage->edit %, admin manage->edit % | datasets changed % (narrowed %), fields changed % (narrowed %)',
+            o.slug, o.name, m_admin, m_builder, m_viewer, m_user, m_builder + m_viewer, g_total, g_viewer_edit, g_viewer_manage, g_builder_manage, g_admin_manage,
+            ds_changed, ds_narrowed, f_changed, f_narrowed;
+        rep := rep || format('account | %s | members admin %s builder %s viewer %s user %s | grants viewer edit->view %s viewer manage->view %s builder manage->edit %s admin manage->edit %s | datasets changed %s narrowed %s | fields changed %s narrowed %s',
+            o.slug, m_admin, m_builder, m_viewer, m_user, g_viewer_edit, g_viewer_manage, g_builder_manage, g_admin_manage, ds_changed, ds_narrowed, f_changed, f_narrowed) || E'\n';
+
+        -- one audit row per account: counts only (user_id NULL: nobody logged in to do this; the audit policy allows org = this account)
+        INSERT INTO app_audit_log (user_id, action, detail, org_id, target_type, target_id)
+        VALUES (NULL, 'migration.roles_to_user',
+                jsonb_build_object('members_admin', m_admin, 'members_builder', m_builder, 'members_viewer', m_viewer, 'members_user_before', m_user,
+                                   'grants_viewer_edit_to_view', g_viewer_edit, 'grants_viewer_manage_to_view', g_viewer_manage,
+                                   'grants_builder_manage_to_edit', g_builder_manage, 'grants_admin_manage_to_edit', g_admin_manage,
+                                   'datasets_changed', ds_changed, 'datasets_narrowed', ds_narrowed, 'fields_changed', f_changed, 'fields_narrowed', f_narrowed),
+                o.id, 'org', o.id::text);
+    END LOOP;
+    PERFORM set_config('app.org_id', '', true);
+
+    IF all_admins_after <> all_admins_before THEN RAISE EXCEPTION '014: the number of admin memberships changed (% before, % after)', all_admins_before, all_admins_after; END IF;
+
+    -- ---- (4) the legacy column, once for the whole database (app_users has no row security)
+    FOR u IN SELECT username, role, is_active FROM app_users WHERE role IN ('builder', 'viewer') ORDER BY username LOOP
+        RAISE NOTICE '014: legacy app_users.role  % : % -> user%', u.username, u.role, CASE WHEN u.is_active THEN '' ELSE ' (inactive)' END;
+        rep := rep || format('legacy | %s | %s -> user%s', u.username, u.role, CASE WHEN u.is_active THEN '' ELSE ' (inactive)' END) || E'\n';
+    END LOOP;
+    UPDATE app_users SET role = 'user' WHERE role IN ('builder', 'viewer');
+    GET DIAGNOSTICS legacy_converted = ROW_COUNT;
+    IF (SELECT count(*) FROM app_users WHERE role = 'admin') <> current_setting('app.migr014_legacy_admins')::int THEN
+        RAISE EXCEPTION '014: the number of legacy admins changed';
+    END IF;
+    RAISE NOTICE '014: legacy app_users rows converted to user: %; admin memberships before and after: % and %', legacy_converted, all_admins_before, all_admins_after;
+    rep := rep || format('legacy rows converted: %s | admin memberships before %s after %s', legacy_converted, all_admins_before, all_admins_after) || E'\n';
+    PERFORM set_config('app.migr014_report', rep, true);
+END $$;
+
+-- ---- C. the new CHECKs (each ADD checks every existing row of every account) ---------------------------------------------
+ALTER TABLE app_memberships    ADD CONSTRAINT app_memberships_role_check CHECK (role IN ('admin', 'user'));
+ALTER TABLE app_datasets       ADD CONSTRAINT app_datasets_hidden_roles_check CHECK (hidden_roles <@ ARRAY['admin', 'user']::text[]);
+ALTER TABLE app_dataset_fields ADD CONSTRAINT app_dataset_fields_hidden_roles_check CHECK (hidden_roles <@ ARRAY['admin', 'user']::text[]);
+ALTER TABLE app_users          ADD CONSTRAINT app_users_role_check CHECK (role IN ('admin', 'user'));
+ALTER TABLE app_users          ALTER COLUMN role SET DEFAULT 'user';
+ALTER TABLE app_grants         ADD CONSTRAINT app_grants_access_check CHECK (access IN ('view', 'edit'));
+
+-- ---- D. assertions -----------------------------------------------------------------------------------------------------
+DO $$
+DECLARE
+    snap_before text := current_setting('app.migr014_acl');
+    snap_after  text;
+    def text;
+    cname text;
+BEGIN
+    -- the CHECKs exist with the new definitions (and name no old role / level)
+    FOR cname, def IN
+        SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+         WHERE conname IN ('app_memberships_role_check', 'app_datasets_hidden_roles_check', 'app_dataset_fields_hidden_roles_check', 'app_users_role_check', 'app_grants_access_check')
+    LOOP
+        IF cname = 'app_grants_access_check' THEN
+            IF def !~ 'view' OR def !~ 'edit' OR def ~ 'manage' THEN RAISE EXCEPTION '014: % has the wrong definition: %', cname, def; END IF;
+        ELSE
+            IF def !~ 'admin' OR def !~ 'user' OR def ~ 'builder' OR def ~ 'viewer' THEN RAISE EXCEPTION '014: % has the wrong definition: %', cname, def; END IF;
+        END IF;
+    END LOOP;
+    IF (SELECT count(*) FROM pg_constraint WHERE conname IN ('app_memberships_role_check', 'app_datasets_hidden_roles_check',
+            'app_dataset_fields_hidden_roles_check', 'app_users_role_check', 'app_grants_access_check')) <> 5 THEN
+        RAISE EXCEPTION '014: one of the five CHECKs is missing';
+    END IF;
+    IF (SELECT column_default FROM information_schema.columns WHERE table_name = 'app_users' AND column_name = 'role') NOT LIKE '''user''%' THEN
+        RAISE EXCEPTION '014: app_users.role default is not user';
+    END IF;
+    IF EXISTS (SELECT 1 FROM app_users WHERE role NOT IN ('admin', 'user')) THEN RAISE EXCEPTION '014: a legacy role is left over'; END IF;
+
+    -- row security and every privilege are exactly what they were (nothing new for any role, nothing taken away)
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap_after FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity || '|acl=' || coalesce(c.relacl::text, '') AS x
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    IF snap_after IS DISTINCT FROM snap_before THEN
+        RAISE EXCEPTION '014: row security or a privilege changed (it must not): compare the ACLs of the app_* tables';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'app\_%' ESCAPE '\'
+                  AND c.relname NOT IN ('app_users', 'app_orgs') AND NOT (c.relrowsecurity AND c.relforcerowsecurity)) THEN
+        RAISE EXCEPTION '014: a table lost enabled+forced row security';
+    END IF;
+END $$;
+
+-- ---- the report on standard output (also saved by `| tee`): every converted username with its old role ------------------------
+SELECT line AS "014 report: converted logins and per-account counts" FROM unnest(string_to_array(trim(trailing E'\n' FROM current_setting('app.migr014_report')), E'\n')) AS line;
+
+COMMIT;

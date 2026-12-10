@@ -15,7 +15,7 @@ import { normalizeSpec } from '@/lib/builder/model'
 import type { Filters, FilterValue } from '@/lib/panels/types'
 import { useWorkspace } from './workspace'
 
-const ACCESS_LABEL: Record<GrantAccess, string> = { view: 'View', edit: 'Edit', manage: 'Manage' }
+const ACCESS_LABEL: Record<GrantAccess, string> = { view: 'As User (view)', edit: 'As Admin (edit)' }
 
 function Breadcrumbs({ nodeId, fallback }: { nodeId: string; fallback: DashboardView['path'] }) {
   const { nodes, basePath } = useWorkspace()

@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { resetMockAdmin } from '@/lib/portal/mock/admin-store'
 
-// Route-level enforcement. The mock maps the REAL session role admin -> director; the dev preview cookie can only
-// reduce it, so "org admin", "builder" and "viewer" are exercised through that cookie, exactly as in the browser.
-let session: { id: string; username: string; email: string; role: 'admin' | 'builder' | 'viewer' } | null = null
+// Route-level enforcement. The mock makes the signed-in user the director; the dev preview cookie can only
+// reduce it, so "org admin" and "user" are exercised through that cookie, exactly as in the browser.
+let session: { id: string; username: string; email: string } | null = null
 let preview: string | undefined
 vi.mock('next/headers', () => ({ cookies: async () => ({ get: (k: string) => (k === 'omni_preview_role' && preview ? { value: preview } : undefined) }) }))
 vi.mock('@/lib/auth', () => ({ getCurrentUser: async () => session }))
@@ -14,7 +14,7 @@ const P = (slug: string) => ({ params: Promise.resolve({ orgSlug: slug }) })
 const post = (body: unknown, ct = 'application/json') => new NextRequest('http://localhost/x', { method: 'POST', headers: { 'content-type': ct }, body: JSON.stringify(body) })
 const save = { op: 'save', input: { name: 'Route src', kind: 'postgres', host: 'db.mock-wr.internal', port: 5432, database: 'wr_x', relations: ['reporting'], sslMode: 'verify-full', credentials: SECRET } }
 
-beforeEach(() => { resetMockAdmin(); session = { id: 'real-1', username: 'jay', email: 'j@mock.invalid', role: 'admin' }; preview = undefined })
+beforeEach(() => { resetMockAdmin(); session = { id: 'real-1', username: 'jay', email: 'j@mock.invalid' }; preview = undefined })
 
 describe('integrations route', () => {
   it('401 without a session', async () => {
@@ -22,9 +22,9 @@ describe('integrations route', () => {
     const { GET } = await import('@/app/api/portal/o/[orgSlug]/integrations/route')
     expect((await GET(new NextRequest('http://localhost/x'), P('worldrisk'))).status).toBe(401)
   })
-  it('builders and viewers get 404 (the section is not confirmed), on read and write', async () => {
+  it('Users get 404 (the section is not confirmed), on read and write', async () => {
     const { GET, POST } = await import('@/app/api/portal/o/[orgSlug]/integrations/route')
-    for (const p of ['builder', 'viewer']) {
+    for (const p of ['user']) {
       preview = p
       expect((await GET(new NextRequest('http://localhost/x'), P('worldrisk'))).status, p).toBe(404)
       expect((await POST(post(save), P('worldrisk'))).status, p).toBe(404)
@@ -67,11 +67,11 @@ describe('integrations route', () => {
 })
 
 describe('admin and settings routes', () => {
-  it('admin routes are 404 for builders and viewers', async () => {
+  it('admin routes are 404 for Users', async () => {
     const users = await import('@/app/api/portal/o/[orgSlug]/admin/users/route')
     const accounts = await import('@/app/api/portal/o/[orgSlug]/admin/accounts/route')
     const orgs = await import('@/app/api/portal/o/[orgSlug]/admin/organisations/route')
-    for (const p of ['builder', 'viewer']) {
+    for (const p of ['user']) {
       preview = p
       expect((await users.GET(new NextRequest('http://localhost/x'), P('worldrisk'))).status, p).toBe(404)
       expect((await accounts.GET(new NextRequest('http://localhost/x'), P('worldrisk'))).status, p).toBe(404)
@@ -88,7 +88,7 @@ describe('admin and settings routes', () => {
   it('everyone may read settings and set their own; only the right roles set org and system', async () => {
     const { GET, PUT } = await import('@/app/api/portal/o/[orgSlug]/settings/route')
     const put = (scope: string) => PUT(new NextRequest('http://localhost/x', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope, set: { timeFormat: '12' } }) }), P('worldrisk'))
-    preview = 'viewer'
+    preview = 'user'
     expect((await GET(new NextRequest('http://localhost/x'), P('worldrisk'))).status).toBe(200)
     expect((await put('user')).status).toBe(200)
     expect((await put('org')).status).toBe(403)

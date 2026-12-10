@@ -19,8 +19,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if ('res' in g && g.res) return g.res
   const parsed = ContentOpSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
-  // Deleting needs its own capability, checked here on the server (the tree rules still apply on top).
-  if (parsed.data.op === 'delete' && !g.access!.capabilities.includes('dashboards.delete')) return NextResponse.json({ error: 'You do not have permission to delete.', code: 'forbidden' }, { status: 403 })
+  // Every write (create, rename, move, delete, restore) needs Admin or an edit grant on the node; the portal checks that per node.
   const result = await g.portal!.content.apply(g.access!, parsed.data)
   if (!result.ok) return NextResponse.json({ error: result.error, code: result.code }, { status: STATUS[result.code] })
   return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } })

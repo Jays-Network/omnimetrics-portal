@@ -23,11 +23,12 @@ const orgSummaries = (): OrgSummary[] => admin.listOrgs().map((o) => {
 
 /**
  * Mock memberships are keyed to the REAL signed-in user (auth is never
- * bypassed): the existing admin acts as the director in both organisations;
- * any other user gets WorldRisk with their real role. Unknown = no access.
+ * bypassed): the signed-in user acts as the director in both organisations
+ * (the dev preview cookie lowers that to Admin or User); only a test or dev identity
+ * marked `mockRole: 'user'` gets WorldRisk as a plain User. Unknown = no access.
  */
 function accessFor(who: PortalIdentity): OrgAccess[] {
-  if (who.role === 'admin') {
+  if (who.mockRole !== 'user') {
     return orgSummaries().map((o) => ({
       org: { id: o.id, slug: o.slug, name: o.name, status: o.status },
       role: 'admin',
@@ -40,18 +41,20 @@ function accessFor(who: PortalIdentity): OrgAccess[] {
   return [
     {
       org: { id: wr.id, slug: wr.slug, name: wr.name, status: wr.status },
-      role: who.role,
+      role: 'user',
       isPlatform: false,
-      capabilities: capabilitiesFor(who.role, false),
+      capabilities: capabilitiesFor('user', false),
     },
   ]
 }
 
+/** The mock has no per-node grants, so only Admins and the director edit (a real User needs an edit grant: pg only). */
 function requireEdit(ctx: OrgAccess) {
-  if (!ctx.capabilities.includes('dashboards.edit')) throw new Error('forbidden')
+  if (!isMockAdmin(ctx)) throw new Error('forbidden')
 }
+const isMockAdmin = (ctx: Pick<OrgAccess, 'role' | 'isPlatform'>) => ctx.isPlatform || ctx.role === 'admin'
 
-/** A read-only dashboard refuses builders even if they call the API directly; admins and the director can still change it. */
+/** A read-only dashboard refuses Users even if they call the API directly; admins and the director can still change it. */
 function requireEditable(ctx: OrgAccess, list: DashVersion[]) {
   if (!canEditDashboard(ctx, normalizeSpec(list[list.length - 1]!.spec).settings)) throw new Error('forbidden')
 }
@@ -86,6 +89,8 @@ export const mockPortal: Portal = {
     },
     async apply(ctx, op) {
       requireView(ctx)
+      // No per-node grants in the mock: every write is Admin-only (the pg portal checks Admin or an edit grant per node).
+      if (!isMockAdmin(ctx)) return { ok: false, code: 'forbidden', error: 'You do not have permission to edit dashboards here.' }
       const out: { stored?: StoredNode[] } = {}
       const result = applyOp(mockStore(ctx), ctx, op, out)
       if (result.ok && out.stored) setMockStore(ctx, out.stored)
@@ -114,7 +119,7 @@ export const mockPortal: Portal = {
       return node ? (storedGrants(ctx, nodeId) ?? grantsFor(node, ctx.org.name)) : null
     },
     async setGrants(ctx, nodeId, rows) {
-      requireEdit(ctx)
+      requireView(ctx)
       if (!canManageGrants(ctx)) return { ok: false, code: 'forbidden', error: 'Only an organisation admin changes who has access.' }
       if (!isDashboard(ctx, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
       storeGrants(ctx, nodeId, rows)

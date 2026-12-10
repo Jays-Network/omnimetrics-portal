@@ -14,8 +14,7 @@ vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect()
 const org = (role: Role, isPlatform = false): OrgAccess => ({ org: { id: 'mock-org-worldrisk', slug: 'worldrisk', name: 'WorldRisk', status: 'active' }, role, isPlatform, capabilities: capabilitiesFor(role, isPlatform) })
 const director = org('admin', true)
 const orgAdmin = org('admin')
-const builder = org('builder')
-const viewer = org('viewer')
+const user = org('user')
 
 afterEach(() => vi.useRealTimers())
 
@@ -142,21 +141,22 @@ describe('variables', () => {
   })
 })
 
-describe('read-only hides Edit from builders', () => {
+describe('read-only hides Edit from Users', () => {
   const ro = (on: boolean) => ({ general: { ...defaultSettings().general, editable: !on } })
+  // canEditDashboard is the read-only rule only; whether this person may edit THIS dashboard at all (Admin, or an edit grant)
+  // is the access level, covered by the portal contract and access tests.
   it('decides by role', () => {
-    expect(canEditDashboard(builder, ro(false))).toBe(true)
-    expect(canEditDashboard(builder, ro(true))).toBe(false)
+    expect(canEditDashboard(user, ro(false))).toBe(true) // a User WITH an edit grant, editable dashboard
+    expect(canEditDashboard(user, ro(true))).toBe(false)
     expect(canEditDashboard(orgAdmin, ro(true))).toBe(true)
     expect(canEditDashboard(director, ro(true))).toBe(true)
-    expect(canEditDashboard(viewer, ro(false))).toBe(false)
   })
 })
 
 describe('delete with undo', () => {
-  it('needs dashboards.delete: builders and admins have it, viewers do not', () => {
-    expect(capabilitiesFor('viewer', false)).not.toContain('dashboards.delete')
-    for (const r of ['builder', 'admin'] as const) expect(capabilitiesFor(r, false)).toContain('dashboards.delete')
+  it('the capability is Admin-only; a User deletes only through an edit grant on the node (checked per node on the server)', () => {
+    expect(capabilitiesFor('user', false)).not.toContain('dashboards.delete')
+    expect(capabilitiesFor('admin', false)).toContain('dashboards.delete')
     expect(director.capabilities).toContain('dashboards.delete')
   })
 })

@@ -4,7 +4,7 @@ import { canEditDashboard } from '@/lib/builder/settings'
 import { canManageGrants } from '../mock/grants'
 import type { SaveInput, SaveResult } from '../mock/versions'
 import { pathOf } from '../tree'
-import { RANK, atLeast, isOrgAdmin, loadTree, requireEdit, requireView, visibleNodes, type LoadedTree } from './access'
+import { RANK, atLeast, isOrgAdmin, loadTree, requireView, visibleNodes, type LoadedTree } from './access'
 import { withOrg } from './context'
 import type { OrgCtx } from './org'
 import { isUuid, type Tx } from './tx'
@@ -36,7 +36,7 @@ async function readVersions(tx: Tx, ctx: OrgCtx, nodeId: string, only: number | 
 
 const latestSpec = (list: DashVersion[]): DashSpec => list[list.length - 1]?.spec ?? emptyDash()
 
-/** Needs an edit grant, and a read-only dashboard refuses builders even if they call the API directly. */
+/** Needs edit access on the node (Admin, or an edit grant), and a read-only dashboard refuses non-Admins even through the API. */
 function requireEditable(t: LoadedTree, ctx: OrgCtx, nodeId: string, list: DashVersion[]): void {
   if (!atLeast(t, nodeId, 'edit') || !canEditDashboard(ctx, latestSpec(list).settings)) throw new Error('forbidden')
 }
@@ -59,7 +59,7 @@ async function grantRows(tx: Tx, ctx: OrgCtx, t: LoadedTree, nodeId: string): Pr
     const seen = nearest.get(r.username)
     if (d >= 0 && (!seen || d < seen.d)) nearest.set(r.username, { d, access: r.access })
   }
-  const out: GrantRow[] = [{ principal: `${ctx.org.name} admins`, kind: 'role', access: 'manage', via: 'Organisation role' }]
+  const out: GrantRow[] = [{ principal: `${ctx.org.name} admins`, kind: 'role', access: 'edit', via: 'Organisation role' }]
   for (const [principal, g] of nearest) {
     out.push({ principal, kind: 'user', access: g.access, via: g.d === 0 ? DIRECT : g.d === chain.length ? 'Organisation grant' : 'Folder grant' })
   }
@@ -75,8 +75,8 @@ export async function get(ctx: OrgCtx, nodeId: string): Promise<DashboardView | 
     if (!node) return null
     const current = t.currentVersion.get(nodeId) ?? null
     const spec = latestSpec(await readVersions(tx, ctx, nodeId, current))
-    let yourAccess: GrantAccess = isOrgAdmin(ctx) ? 'manage' : t.level.get(nodeId)!
-    // Read-only dashboards: builders lose Edit (admins and the director keep it).
+    let yourAccess: GrantAccess = isOrgAdmin(ctx) ? 'edit' : t.level.get(nodeId)!
+    // Read-only dashboards: Users with an edit grant lose Edit (admins and the director keep it).
     if (yourAccess !== 'view' && !canEditDashboard(ctx, spec.settings)) yourAccess = 'view'
     return {
       node,
@@ -90,7 +90,7 @@ export async function get(ctx: OrgCtx, nodeId: string): Promise<DashboardView | 
 
 /** History, oldest first. Throws 'forbidden' without edit access; null when there is no such dashboard. */
 export async function versions(ctx: OrgCtx, nodeId: string): Promise<DashVersion[] | null> {
-  requireEdit(ctx)
+  requireView(ctx) // edit access is decided per node below (Admin, or an edit grant on it)
   return withOrg(ctx, async (tx) => {
     const t = await loadTree(tx, ctx)
     if (!dashboardIn(t, nodeId)) return null
@@ -105,7 +105,7 @@ export async function versions(ctx: OrgCtx, nodeId: string): Promise<DashVersion
  * created_by is always ctx's user; the `author` label of the interface is not trusted or stored.
  */
 export async function saveVersion(ctx: OrgCtx, nodeId: string, input: SaveInput, author: string): Promise<SaveResult> {
-  requireEdit(ctx)
+  requireView(ctx) // edit access is decided per node below (Admin, or an edit grant on it)
   return withOrg(ctx, async (tx): Promise<SaveResult> => {
     await lockNode(tx, ctx, nodeId)
     const t = await loadTree(tx, ctx)
@@ -133,9 +133,9 @@ export async function saveVersion(ctx: OrgCtx, nodeId: string, input: SaveInput,
   })
 }
 
-/** Needs `dashboards.edit` and edit access on the dashboard. */
+/** Needs edit access on the dashboard (Admin, or an edit grant on it or above it). Reading the list does not let a User change it. */
 export async function grants(ctx: OrgCtx, nodeId: string): Promise<GrantRow[] | null> {
-  requireEdit(ctx)
+  requireView(ctx) // edit access is decided per node below (Admin, or an edit grant on it)
   return withOrg(ctx, async (tx) => {
     const t = await loadTree(tx, ctx)
     if (!dashboardIn(t, nodeId)) return null
@@ -150,7 +150,7 @@ export async function grants(ctx: OrgCtx, nodeId: string): Promise<GrantRow[] | 
  * this organisation; any other name gets the same answer, whether or not such a user exists elsewhere.
  */
 export async function setGrants(ctx: OrgCtx, nodeId: string, rows: GrantRow[]): Promise<SetGrantsResult> {
-  requireEdit(ctx)
+  requireView(ctx)
   if (!canManageGrants(ctx)) return { ok: false, code: 'forbidden', error: 'Only an organisation admin changes who has access.' }
   const invalid = (error: string): SetGrantsResult => ({ ok: false, code: 'invalid', error })
   return withOrg(ctx, async (tx): Promise<SetGrantsResult> => {

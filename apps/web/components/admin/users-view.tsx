@@ -9,7 +9,7 @@ import { OneTimePassword, type IssuedPassword } from './one-time-password'
 import { usePortalMode } from './portal-mode'
 import { DataTable, Drawer, Field, MockBanner, PageFrame, Pill, Status, api, btnCls, inputCls, primaryCls, useBusy } from './ui'
 
-const ROLES: Role[] = ['admin', 'builder', 'viewer']
+const ROLES: Role[] = ['admin', 'user']
 
 export function UsersView({ orgSlug, orgName, isDirector }: { orgSlug: string; orgName: string; isDirector: boolean }) {
   const mode = usePortalMode()
@@ -88,7 +88,7 @@ export function UsersView({ orgSlug, orgName, isDirector }: { orgSlug: string; o
           <button type="button" className={btnCls} onClick={() => setScope(null)}>Cancel</button>
           <button type="button" className={primaryCls} disabled={busy} onClick={() => void patch(scope.userId, { trackingFolders: picked }, `Scope saved for ${scope.username}.`)}>Save scope</button>
         </>}>
-          <p className="text-xs text-brand-text-muted">Which tracking folders {scope.username} may see in {orgName}. Builders and viewers only ever get these.{mode === 'mock' ? ' Mock folder names.' : ''}</p>
+          <p className="text-xs text-brand-text-muted">Which tracking folders {scope.username} may see in {orgName}. Users only ever get these.{mode === 'mock' ? ' Mock folder names.' : ''}</p>
           <fieldset className="space-y-1.5"><legend className="sr-only">Tracking folders</legend>
             {folders.map((f) => (
               <label key={f} className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-[var(--color-brand-accent)]" checked={picked.includes(f)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f] : p.filter((x) => x !== f)))} /> {f}</label>
@@ -103,7 +103,7 @@ export function UsersView({ orgSlug, orgName, isDirector }: { orgSlug: string; o
 }
 
 function AddUser({ orgName, onClose, onAdd }: { orgName: string; onClose: () => void; onAdd: (b: { username: string; email: string; role: Role }) => Promise<string | null> }) {
-  const [username, setUsername] = useState(''); const [email, setEmail] = useState(''); const [role, setRole] = useState<Role>('viewer'); const [err, setErr] = useState<string | null>(null)
+  const [username, setUsername] = useState(''); const [email, setEmail] = useState(''); const [role, setRole] = useState<Role>('user'); const [err, setErr] = useState<string | null>(null)
   const [busy, run] = useBusy()
   return (
     <Drawer title={`Add user to ${orgName}`} onClose={onClose} footer={<><button type="button" className={btnCls} onClick={onClose}>Cancel</button><button type="button" className={primaryCls} disabled={busy || !username || !email} onClick={() => void run(async () => setErr(await onAdd({ username, email, role })))}>Add user</button></>}>

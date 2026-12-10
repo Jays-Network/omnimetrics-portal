@@ -55,7 +55,7 @@ export async function list(ctx: OrgCtx): Promise<Result<{ members: MemberRow[]; 
 /**
  * A NEW login plus its membership, in one transaction. A taken username or email answers the same way
  * whichever organisation (if any) holds it. The one-time password leaves the server only in this result.
- * app_users.role (legacy, still read by login) is always 'viewer': the org role lives in the membership.
+ * app_users.role (legacy, read by nothing since 5b) is written as 'user': the org role lives in the membership.
  */
 export async function add(ctx: OrgCtx, actor: Actor, input: { username: string; email: string; role: Role }): Promise<Result<{ member: MemberRow; oneTimePassword: string }>> {
   assertOrgCtx(ctx)
@@ -71,7 +71,7 @@ export async function add(ctx: OrgCtx, actor: Actor, input: { username: string; 
       if (taken.length) return invalid(NAME_UNAVAILABLE)
       const [user] = await tx<{ id: string }[]>`
         INSERT INTO app_users (username, email, hashed_password, role, is_active)
-        VALUES (${username}, ${email}, ${hash}, 'viewer', true)
+        VALUES (${username}, ${email}, ${hash}, 'user', true)
         RETURNING id`
       await tx`
         INSERT INTO app_memberships (org_id, user_id, role, created_by)
@@ -119,7 +119,7 @@ export async function update(ctx: OrgCtx, actor: Actor, userId: string, patch: {
   if (!isAdminCtx(ctx)) return gone
   if (!isUuid(userId)) return gone
   const { role, active } = patch
-  if (role !== undefined && !['admin', 'builder', 'viewer'].includes(role)) return invalid('Unknown role.')
+  if (role !== undefined && !['admin', 'user'].includes(role)) return invalid('Unknown role.')
   const result = await withOrg(ctx, async (tx) => {
     // Serialises membership changes per organisation, so the admin count below cannot go stale.
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`app_memberships:${ctx.org.id}`}, 0))`

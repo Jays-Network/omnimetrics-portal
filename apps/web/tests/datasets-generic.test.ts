@@ -36,10 +36,10 @@ describe('the datasets feature is generic', () => {
 })
 
 describe('capability datasets.manage', () => {
-  it('is held by organisation admins and the director; builders and viewers never have it', () => {
+  it('is held by organisation admins and the director; Users never have it', () => {
     expect(capabilitiesFor('admin', false)).toContain('datasets.manage')
-    for (const role of ['builder', 'viewer'] as const) expect(capabilitiesFor(role, false), role).not.toContain('datasets.manage')
-    for (const role of ['admin', 'builder', 'viewer'] as const) expect(capabilitiesFor(role, true), `platform ${role}`).toContain('datasets.manage')
+    expect(capabilitiesFor('user', false)).not.toContain('datasets.manage')
+    for (const role of ['admin', 'user'] as const) expect(capabilitiesFor(role, true), `platform ${role}`).toContain('datasets.manage')
     expect(capabilitiesFor('admin', true).filter((c) => c === 'datasets.manage')).toHaveLength(1)
   })
 })
@@ -90,7 +90,7 @@ const FIELDS = [f('t1', 'text'), f('t2', 'text'), f('n', 'number'), f('j', 'json
 
 describe('dataset patch', () => {
   it('a patch is label, hiddenRoles and storedTimezone only, validated, and names what changed', () => {
-    expect(planDatasetPatch(ds(), { label: 'New', hiddenRoles: ['viewer'], storedTimezone: 'Europe/London' })).toMatchObject({ ok: true, changed: ['label', 'hiddenRoles', 'storedTimezone'] })
+    expect(planDatasetPatch(ds(), { label: 'New', hiddenRoles: ['user'], storedTimezone: 'Europe/London' })).toMatchObject({ ok: true, changed: ['label', 'hiddenRoles', 'storedTimezone'] })
     expect(planDatasetPatch(ds(), { storedTimezone: 'Nowhere/Land' })).toEqual({ ok: false, error: BAD_ZONE })
     expect(planDatasetPatch(ds(), { storedTimezone: '' })).toEqual({ ok: false, error: BAD_ZONE })
     expect(planDatasetPatch(ds(), { label: '   ' })).toEqual({ ok: false, error: BAD_INPUT })
@@ -115,26 +115,32 @@ describe('dataset patch', () => {
 // ---- catalogue
 describe('catalogue: hidden means gone', () => {
   const src = { active: true, allowlist: ['a.b'] }
-  const fields = [f('region', 'text'), f('code', 'text', { hiddenRoles: ['viewer'] }), f('amount', 'number', { aggregatable: true }), f('j', 'json'), f('moved', 'text', { sourceType: 'number' }), f('off', 'text', { listed: false })]
+  const fields = [f('region', 'text'), f('code', 'text', { hiddenRoles: ['user'] }), f('amount', 'number', { aggregatable: true }), f('j', 'json'), f('moved', 'text', { sourceType: 'number' }), f('off', 'text', { listed: false })]
   const scoped = ds()
-  const ids = (role: 'admin' | 'builder' | 'viewer', isPlatform = false, d = scoped) => catalogueOf(d, fields, { role, isPlatform }, src)?.fields.map((x) => x.id)
+  const ids = (role: 'admin' | 'user', isPlatform = false, d = scoped) => catalogueOf(d, fields, { role, isPlatform }, src)?.fields.map((x) => x.id)
   it('lists only listed, healthy, usable fields the role may see', () => {
-    expect(ids('builder')).toEqual(expect.arrayContaining(['region', 'code', 'amount']))
-    expect(ids('builder')).toHaveLength(3)
-    expect(ids('viewer')).toEqual(expect.arrayContaining(['region', 'amount']))
-    expect(ids('viewer')).toHaveLength(2)
-    expect(ids('viewer', true)).toHaveLength(3) // the director is never hidden from
+    expect(ids('admin')).toEqual(expect.arrayContaining(['region', 'code', 'amount']))
+    expect(ids('admin')).toHaveLength(3)
+    expect(ids('user')).toEqual(expect.arrayContaining(['region', 'amount']))
+    expect(ids('user')).toHaveLength(2)
+    expect(ids('user', true)).toHaveLength(3) // the director is never hidden from
   })
   it('a dataset is visible to a role unless hiddenRoles hides it; the director is never hidden from', () => {
-    const hidden = ds({ hiddenRoles: ['viewer', 'builder'] })
-    expect(ids('builder', false, hidden)).toBeUndefined()
-    expect(ids('viewer', false, hidden)).toBeUndefined()
-    expect(ids('admin', false, hidden)).toBeDefined()
-    expect(ids('viewer', true, hidden)).toBeDefined()
-    expect(ids('builder')).toBeDefined() // no scope column is needed to be visible
+    const hiddenFromUsers = ds({ hiddenRoles: ['user'] })
+    expect(ids('user', false, hiddenFromUsers)).toBeUndefined()
+    expect(ids('admin', false, hiddenFromUsers)).toBeDefined()
+    expect(ids('user', true, hiddenFromUsers)).toBeDefined()
+    const hiddenFromAdmins = ds({ hiddenRoles: ['admin'] })
+    expect(ids('admin', false, hiddenFromAdmins)).toBeUndefined()
+    expect(ids('user', false, hiddenFromAdmins)).toBeDefined()
+    const hiddenFromBoth = ds({ hiddenRoles: ['admin', 'user'] })
+    expect(ids('admin', false, hiddenFromBoth)).toBeUndefined()
+    expect(ids('user', false, hiddenFromBoth)).toBeUndefined()
+    expect(ids('admin', true, hiddenFromBoth)).toBeDefined() // the developer only
+    expect(ids('user')).toBeDefined() // no scope column is needed to be visible
   })
   it('a hidden field, an unlisted field and a field that does not exist give the SAME answer in every position', () => {
-    const lookup = lookupIn(catalogueOf(scoped, fields, { role: 'viewer', isPlatform: false }, src)!.fields as FieldDef[])
+    const lookup = lookupIn(catalogueOf(scoped, fields, { role: 'user', isPlatform: false }, src)!.fields as FieldDef[])
     const blocks = (field: string): Block[] => [
       { id: 'f', kind: 'filter', field, op: 'eq', value: 'x' } as Block,
       { id: 'g', kind: 'groupBy', field } as Block,
@@ -153,7 +159,7 @@ describe('catalogue: hidden means gone', () => {
     expect(catalogueOf(scoped, fields, who, src)).not.toBeNull()
   })
   it('a dropdown variable must name its dataset when the catalogue is in use', () => {
-    const lookup = lookupIn(catalogueOf(scoped, fields, { role: 'builder', isPlatform: false }, src)!.fields as FieldDef[])
+    const lookup = lookupIn(catalogueOf(scoped, fields, { role: 'user', isPlatform: false }, src)!.fields as FieldDef[])
     const base = { name: 'pick', label: 'Pick', type: 'dropdown', field: 'region' }
     expect(variableSchemaWith(lookup, true).safeParse(base).success).toBe(false)
     expect(variableSchemaWith(lookup, true).safeParse({ ...base, dataset: 'k' }).success).toBe(true)

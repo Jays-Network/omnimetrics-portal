@@ -19,20 +19,17 @@ function rng(seed: number) {
   }
 }
 
-const ACCESS_RANK: Record<GrantAccess, number> = { view: 1, edit: 2, manage: 3 }
+const ACCESS_RANK: Record<GrantAccess, number> = { view: 1, edit: 2 }
 
-/** Access the caller has on a dashboard in the mock (no real grants until M5). */
+/** Access the caller has on a dashboard in the mock (it has no per-node grants: Admins edit, Users view). */
 export function mockAccessFor(access: Pick<OrgAccess, 'role' | 'isPlatform'>): GrantAccess {
-  if (access.isPlatform || access.role === 'admin') return 'manage'
-  return access.role === 'builder' ? 'edit' : 'view'
+  return access.isPlatform || access.role === 'admin' ? 'edit' : 'view'
 }
 
 export function grantsFor(node: ContentNode, orgName: string): GrantRow[] {
   const r = rng(hash(`grants:${node.id}`))
   const rows: GrantRow[] = [
-    { principal: `${orgName} admins`, kind: 'role', access: 'manage', via: 'Organisation role' },
-    { principal: `${orgName} builders`, kind: 'role', access: 'edit', via: 'Organisation role' },
-    { principal: `${orgName} viewers`, kind: 'role', access: 'view', via: 'Organisation role' },
+    { principal: `${orgName} admins`, kind: 'role', access: 'edit', via: 'Organisation role' },
   ]
   const extra: GrantRow[] = [
     { principal: 'mock.analyst1', kind: 'user', access: 'edit', via: 'Folder grant' },
@@ -45,13 +42,13 @@ export function grantsFor(node: ContentNode, orgName: string): GrantRow[] {
 
 export function buildDashboardView(access: OrgAccess, node: ContentNode, path: ContentNode[], spec: DashSpec): DashboardView {
   let yourAccess = mockAccessFor(access)
-  // Read-only dashboards: builders lose Edit (admins and the director keep it).
+  // Read-only dashboards: Users with an edit grant lose Edit (admins and the director keep it).
   if (yourAccess === 'edit' && !canEditDashboard(access, normalizeSpec(spec).settings)) yourAccess = 'view'
   return {
     node,
     path,
     spec: normalizeSpec(spec),
-    // The grant list is for people who can edit; viewers see only their own access.
+    // The grant list is for people who can edit; others see only their own access.
     grants: yourAccess === 'view' ? [] : (storedGrants(access, node.id) ?? grantsFor(node, access.org.name)),
     yourAccess,
   }

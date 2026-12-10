@@ -60,12 +60,12 @@ function seed(): AdminDB {
   ]
   const wr = 'mock-org-worldrisk', ad = 'mock-org-adars'
   const members: MMember[] = [
-    { userId: 'u-maria', orgId: wr, role: 'viewer', active: true, folders: ['Mock Fleet North'], grants: 'View: Fleet Operations' },
-    { userId: 'u-sam', orgId: wr, role: 'builder', active: true, folders: ['Mock Fleet North', 'Mock Cross-border'], grants: 'Edit: Fleet Operations' },
-    { userId: 'u-lee', orgId: wr, role: 'viewer', active: true, folders: ['Mock Fleet South'], grants: 'View: Safety and Compliance' },
+    { userId: 'u-maria', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North'], grants: 'View: Fleet Operations' },
+    { userId: 'u-sam', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North', 'Mock Cross-border'], grants: 'Edit: Fleet Operations' },
+    { userId: 'u-lee', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet South'], grants: 'View: Safety and Compliance' },
     { userId: 'u-maria', orgId: ad, role: 'admin', active: true, folders: null, grants: 'Everything in this organisation' },
-    { userId: 'u-ana', orgId: ad, role: 'builder', active: true, folders: ['Mock Rail Line 1'], grants: 'Edit: Rail Operations' },
-    { userId: 'u-tom', orgId: ad, role: 'viewer', active: false, folders: ['Mock Terminal'], grants: 'View: Rail Operations' },
+    { userId: 'u-ana', orgId: ad, role: 'user', active: true, folders: ['Mock Rail Line 1'], grants: 'Edit: Rail Operations' },
+    { userId: 'u-tom', orgId: ad, role: 'user', active: false, folders: ['Mock Terminal'], grants: 'View: Rail Operations' },
   ]
   const hosts: AllowedHost[] = [
     { id: 'h1', host: 'localhost', portMin: 5432, portMax: 5432 },

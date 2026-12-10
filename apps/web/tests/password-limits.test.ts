@@ -100,7 +100,7 @@ describe('admin routes: reset and add', () => {
   it('the one-time password is in the add and reset responses and never in the list', async () => {
     const users = await import('@/app/api/portal/o/[orgSlug]/admin/users/route')
     const accounts = await import('@/app/api/portal/o/[orgSlug]/admin/accounts/route')
-    const added = await users.POST(req({ op: 'add', username: 'list.check', email: 'list.check@example.test', role: 'viewer' }), P)
+    const added = await users.POST(req({ op: 'add', username: 'list.check', email: 'list.check@example.test', role: 'user' }), P)
     const first = (await added.json()) as { member: { userId: string }; oneTimePassword: string }
     expect(first.oneTimePassword.length).toBeGreaterThanOrEqual(16)
     const reset = await accounts.POST(req({ op: 'reset', userId: first.member.userId }), P)

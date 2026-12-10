@@ -17,7 +17,7 @@ describe('pg admin writes', () => {
   })
   afterEach(() => w.close())
 
-  it('a new login is a bcrypt hash, legacy role viewer, never a platform admin; deactivation applies at once', async () => {
+  it('a new login is a bcrypt hash, legacy role user, never a platform admin; deactivation applies at once', async () => {
     const admin = await w.ctx(w.aAdmin)
     const me = { id: w.aAdmin.id, username: w.aAdmin.username }
     const username = `real.${randomUUID().slice(0, 8)}`
@@ -25,7 +25,7 @@ describe('pg admin writes', () => {
     if (!r.ok) throw new Error(r.error)
     const [row] = await w.asOrg(w.orgA.id, (tx) => tx<{ hash: string; role: string; platform: boolean }[]>`
       SELECT hashed_password AS hash, role, is_platform_admin AS platform FROM app_users WHERE id = ${r.member.userId}`)
-    expect(row).toMatchObject({ role: 'viewer', platform: false })
+    expect(row).toMatchObject({ role: 'user', platform: false })
     expect(await bcrypt.compare(r.oneTimePassword, row!.hash)).toBe(true)
 
     const person = { id: r.member.userId, username }
@@ -51,10 +51,10 @@ describe('pg admin writes', () => {
   })
 
   it('login events pass the 010 audit policy, and garbage addresses are stored as NULL', async () => {
-    expect(await writeAudit({ userId: w.aViewer.id, action: 'login_success', ip: '2001:db8::1' })).toBe(true)
+    expect(await writeAudit({ userId: w.aReader.id, action: 'login_success', ip: '2001:db8::1' })).toBe(true)
     expect(await writeAudit({ userId: null, action: 'login_failure', detail: { reason: 'unknown_user' }, ip: 'not an address' })).toBe(true)
     // Rows with an organisation can be read back before commit.
-    expect(await writeAudit({ userId: w.aViewer.id, orgId: w.orgA.id, action: 'itest.ip', ip: "1.2.3.4'; --", detail: { token: 'abc' } })).toBe(true)
+    expect(await writeAudit({ userId: w.aReader.id, orgId: w.orgA.id, action: 'itest.ip', ip: "1.2.3.4'; --", detail: { token: 'abc' } })).toBe(true)
     const [row] = await w.asOrg(w.orgA.id, (tx) => tx<{ ip: string | null; detail: unknown }[]>`SELECT ip, detail FROM app_audit_log WHERE action = 'itest.ip'`)
     expect(row).toEqual({ ip: null, detail: { token: '[redacted]' } })
   })

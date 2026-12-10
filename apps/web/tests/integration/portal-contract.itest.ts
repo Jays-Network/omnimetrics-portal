@@ -15,13 +15,14 @@ portalContract(
       portal: pgPortal,
       director: await w.ctx(w.director),
       orgAdmin: await w.ctx(w.aAdmin),
-      builder: await w.ctx(w.aBuilder),
-      viewer: await w.ctx(w.aViewer),
+      editor: await w.ctx(w.aEditor),
+      reader: await w.ctx(w.aReader),
       other: await w.ctx(w.bAdmin, w.orgB.slug),
-      analyst: w.aViewer.username,
+      editsWithGrant: true,
+      analyst: w.aReader.username,
       grantBaseline: async () => {
-        await w.grant(w.orgA.id, w.aBuilder.id, null, 'edit')
-        await w.grant(w.orgA.id, w.aViewer.id, null, 'view')
+        await w.grant(w.orgA.id, w.aEditor.id, null, 'edit')
+        await w.grant(w.orgA.id, w.aReader.id, null, 'view')
       },
     }
   },
@@ -40,17 +41,17 @@ adminContract(
       director: await w.ctx(w.director),
       directorB: await w.ctx(w.director, w.orgB.slug),
       orgAdmin: await w.ctx(w.aAdmin),
-      builder: await w.ctx(w.aBuilder),
-      viewer: await w.ctx(w.aViewer),
+      user: await w.ctx(w.aEditor),
+      user2: await w.ctx(w.aReader),
       other: await w.ctx(w.bAdmin, w.orgB.slug),
-      people: { director: w.director, orgAdmin: w.aAdmin, builder: w.aBuilder, viewer: w.aViewer, other: w.bAdmin },
+      people: { director: w.director, orgAdmin: w.aAdmin, user: w.aEditor, user2: w.aReader, other: w.bAdmin },
       get linkable() {
         return w.linkable
       },
       // Seeded over the app connection, which the member functions read.
       joinA: (who) =>
         w.asOrg(w.orgA.id, async (tx) => {
-          await tx`INSERT INTO app_memberships (org_id, user_id, role) VALUES (${w.orgA.id}, ${who.id}, 'viewer')`
+          await tx`INSERT INTO app_memberships (org_id, user_id, role) VALUES (${w.orgA.id}, ${who.id}, 'user')`
         }),
       tag: randomUUID().slice(0, 8),
       // The app connection sees its own organisation's rows, the platform connection its own writes. Rows with

@@ -11,12 +11,12 @@ import type { Result } from '@/lib/admin/types'
 
 export const FIELD_TYPES = ['text', 'number', 'boolean', 'date', 'timestamp', 'json', 'array', 'unsupported'] as const
 export type FieldType = (typeof FIELD_TYPES)[number]
-/** What a builder or viewer may ever select, filter or group by. json and array are display-only for the director. */
+/** What a User or Admin may ever select, filter or group by. json and array are display-only for the director. */
 export const USABLE_TYPES = ['text', 'number', 'boolean', 'date', 'timestamp'] as const
 export type UsableType = (typeof USABLE_TYPES)[number]
 export const isUsableType = (t: string): t is UsableType => (USABLE_TYPES as readonly string[]).includes(t)
 
-export const ROLE_IDS = ['admin', 'builder', 'viewer'] as const
+export const ROLE_IDS = ['admin', 'user'] as const
 export type RoleId = (typeof ROLE_IDS)[number]
 
 export const COLUMN_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
@@ -44,7 +44,7 @@ export const DatasetCreateSchema = z
     relation: z.string().max(130).optional(),
     /** Named queries are not built yet: a value here is refused with a clear message. */
     namedQuery: z.string().max(80).optional(),
-    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(3).optional(),
+    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(2).optional(),
   })
   .strict()
 export type DatasetCreate = z.infer<typeof DatasetCreateSchema>
@@ -52,7 +52,7 @@ export type DatasetCreate = z.infer<typeof DatasetCreateSchema>
 export const DatasetPatchSchema = z
   .object({
     label: z.string().trim().min(1).max(120).optional(),
-    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(3).optional(),
+    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(2).optional(),
     storedTimezone: z.string().min(1).max(64).optional(),
   })
   .strict()
@@ -63,7 +63,7 @@ export const FieldPatchSchema = z
     column: z.string().max(63),
     label: z.string().trim().min(1).max(120).optional(),
     aggregatable: z.boolean().optional(),
-    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(3).optional(),
+    hiddenRoles: z.array(z.enum(ROLE_IDS)).max(2).optional(),
     position: z.number().int().min(0).max(10_000).optional(),
     listed: z.boolean().optional(),
   })
@@ -106,7 +106,7 @@ export interface DatasetRow {
   fields: FieldRow[]
 }
 
-/** One field as a builder or viewer may see it. */
+/** One field as a User or Admin may see it. */
 export interface CatalogueField { id: string; label: string; type: UsableType; aggregatable: boolean }
 export interface CatalogueDataset { id: string; key: string; label: string; fields: CatalogueField[] }
 

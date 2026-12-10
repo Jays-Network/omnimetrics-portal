@@ -25,23 +25,22 @@ describe('capability matrix per role and screen', () => {
   const MATRIX: Record<string, Record<string, boolean>> = {
     director: { integrations: true, 'admin (users, accounts)': true, organisations: true, 'allowed hosts': true, 'settings (mine)': true, 'settings (organisation)': true, 'settings (system)': true, 'SQL terminal': true },
     'org admin': { integrations: true, 'admin (users, accounts)': true, organisations: false, 'allowed hosts': false, 'settings (mine)': true, 'settings (organisation)': true, 'settings (system)': false, 'SQL terminal': false },
-    builder: { integrations: false, 'admin (users, accounts)': false, organisations: false, 'allowed hosts': false, 'settings (mine)': true, 'settings (organisation)': false, 'settings (system)': false, 'SQL terminal': false },
-    viewer: { integrations: false, 'admin (users, accounts)': false, organisations: false, 'allowed hosts': false, 'settings (mine)': true, 'settings (organisation)': false, 'settings (system)': false, 'SQL terminal': false },
+    user: { integrations: false, 'admin (users, accounts)': false, organisations: false, 'allowed hosts': false, 'settings (mine)': true, 'settings (organisation)': false, 'settings (system)': false, 'SQL terminal': false },
   }
-  const ROLE: Record<string, OrgAccess> = { director: director(), 'org admin': as('wr', 'admin'), builder: as('wr', 'builder'), viewer: as('wr', 'viewer') }
+  const ROLE: Record<string, OrgAccess> = { director: director(), 'org admin': as('wr', 'admin'), user: as('wr', 'user') }
   for (const [who, row] of Object.entries(MATRIX)) {
     it(`${who}: capabilities match the matrix`, () => {
       for (const [screen, cap] of Object.entries(SCREENS)) expect(ROLE[who]!.capabilities.includes(cap), `${who} / ${screen}`).toBe(row[screen])
     })
   }
   it('the portal itself refuses what the role lacks (not just the UI)', () => {
-    for (const r of ['builder', 'viewer'] as const) {
+    for (const r of ['user'] as const) {
       const c = as('wr', r)
       expect(A.integrations.list(c)).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.integrations.save(c, actor, good())).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.integrations.test(c, actor, 'int-wr-1')).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.users.list(c)).toMatchObject({ ok: false, code: 'not_found' })
-      expect(A.users.add(c, actor, { username: 'x.mock', email: 'x@mock.invalid', role: 'viewer' })).toMatchObject({ ok: false, code: 'not_found' })
+      expect(A.users.add(c, actor, { username: 'x.mock', email: 'x@mock.invalid', role: 'user' })).toMatchObject({ ok: false, code: 'not_found' })
       expect(A.accounts.sessions(c, 'u-sam')).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.organisations.list(c)).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.settings.set(c, actor, 'org', { timeFormat: '12' })).toMatchObject({ ok: false, code: 'forbidden' })
@@ -193,10 +192,10 @@ describe('tenant isolation (mock)', () => {
     const wr = A.users.list(as('wr', 'admin')), ad = A.users.list(as('ad', 'admin'))
     const m1 = wr.ok && wr.members.find((m) => m.userId === 'u-maria')
     const m2 = ad.ok && ad.members.find((m) => m.userId === 'u-maria')
-    expect(m1).toMatchObject({ role: 'viewer', trackingFolders: ['Mock Fleet North'] })
+    expect(m1).toMatchObject({ role: 'user', trackingFolders: ['Mock Fleet North'] })
     expect(m2).toMatchObject({ role: 'admin', trackingFolders: null })
     const across = A.users.memberships(director(), 'u-maria')
-    expect(across.ok && across.memberships.map((m) => [m.orgSlug, m.role])).toEqual([['worldrisk', 'viewer'], ['adars', 'admin']])
+    expect(across.ok && across.memberships.map((m) => [m.orgSlug, m.role])).toEqual([['worldrisk', 'user'], ['adars', 'admin']])
   })
   it('scope folders are the org\'s own list and unknown folders are refused', () => {
     const wr = as('wr', 'admin')
@@ -205,8 +204,8 @@ describe('tenant isolation (mock)', () => {
   })
   it('suspended organisations close to non-directors', async () => {
     A.organisations.update(director(), actor, ORG.wr.id, { status: 'suspended' })
-    expect(await mockPortal.orgs.listAccessible({ id: '1', username: 'b', role: 'builder' })).toEqual([])
-    expect((await mockPortal.orgs.listAccessible({ id: '1', username: 'a', role: 'admin' })).length).toBe(2)
+    expect(await mockPortal.orgs.listAccessible({ id: '1', username: 'b', mockRole: 'user' })).toEqual([])
+    expect((await mockPortal.orgs.listAccessible({ id: '1', username: 'a' })).length).toBe(2)
   })
 })
 
@@ -214,7 +213,7 @@ describe('platform admin is untouchable', () => {
   it('nobody edits, deactivates, resets or revokes a platform admin', () => {
     for (const c of [as('wr', 'admin'), director()]) {
       expect(A.users.update(c, actor, 'u-director', { active: false })).toMatchObject({ ok: false, code: 'forbidden' })
-      expect(A.users.update(c, actor, 'u-director', { role: 'viewer' })).toMatchObject({ ok: false, code: 'forbidden' })
+      expect(A.users.update(c, actor, 'u-director', { role: 'user' })).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.accounts.resetPassword(c, actor, 'u-director')).toMatchObject({ ok: false, code: 'forbidden' })
       expect(A.accounts.revoke(c, actor, 's-dir-2')).toMatchObject({ ok: false, code: 'forbidden' })
     }

@@ -103,21 +103,24 @@ export function validName(raw: string): { ok: true; name: string } | { ok: false
   return { ok: true, name }
 }
 
-const isAdmin = (a: TreeActor) => a.isPlatform || a.role === 'admin'
-const canEdit = (a: TreeActor) => a.capabilities.includes('dashboards.edit')
+export const isAdmin = (a: TreeActor) => a.isPlatform || a.role === 'admin'
 
 /**
- * Who may change a node: needs `dashboards.edit`, and top-level folders are
- * admin-only (Jay F3: a builder works inside folders, only an admin creates
- * top-level ones). Mock rule until real grants arrive in M5.
+ * May this actor edit this node? An Admin always; anyone else only when the server marked the node `canEdit`
+ * (an edit grant on it or above it). The server decides this per node (pg checkGrants); the flag only drives buttons.
+ */
+export const mayEditNode = (a: TreeActor, node: ContentNode): boolean => isAdmin(a) || node.canEdit === true
+
+/**
+ * Who may change a node: Admin or an edit grant on it, and top-level folders are Admin-only (Jay F3: a User with an
+ * edit grant works inside folders, only an Admin creates top-level ones).
  */
 export function canChangeNode(actor: TreeActor, node: ContentNode): boolean {
-  return canEdit(actor) && (node.parentId !== null || isAdmin(actor))
+  return mayEditNode(actor, node) && (node.parentId !== null || isAdmin(actor))
 }
 
 /** Can a node of `kind` be created directly under `parentId` by this actor? Returns an error text or null. */
 export function createError(nodes: readonly ContentNode[], actor: TreeActor, kind: ContentNode['kind'], parentId: string | null): string | null {
-  if (!canEdit(actor)) return 'You do not have permission to edit dashboards here.'
   if (parentId === null) {
     if (kind !== 'folder') return 'Dashboards live inside a folder.'
     return isAdmin(actor) ? null : 'Only an admin creates top-level folders.'
@@ -125,6 +128,7 @@ export function createError(nodes: readonly ContentNode[], actor: TreeActor, kin
   const parent = nodes.find((n) => n.id === parentId)
   if (!parent) return 'That folder no longer exists.'
   if (parent.kind !== 'folder') return 'Items can only be created inside a folder.'
+  if (!mayEditNode(actor, parent)) return 'You do not have permission to edit dashboards here.'
   if (depthOf(nodes, parentId) + 1 > MAX_TREE_DEPTH) return `Folders can be nested at most ${MAX_TREE_DEPTH} levels deep.`
   return null
 }
@@ -140,6 +144,7 @@ export function moveError(nodes: readonly ContentNode[], actor: TreeActor, id: s
   } else {
     const target = nodes.find((n) => n.id === parentId)
     if (!target || target.kind !== 'folder') return 'Target folder not found.'
+    if (!mayEditNode(actor, target)) return 'You do not have permission to move this item.'
     if (parentId === id || descendantIds(nodes, id).includes(parentId)) return 'A folder cannot move into itself.'
     if (depthOf(nodes, parentId) + 1 + height(nodes, id) > MAX_TREE_DEPTH) return `That would nest deeper than ${MAX_TREE_DEPTH} levels.`
   }
@@ -172,7 +177,9 @@ export function newId(prefix = 'n'): string {
  */
 export function applyOp(stored: readonly StoredNode[], actor: TreeActor, op: ContentOp, out?: { stored?: StoredNode[] }): ContentResult {
   const nodes: StoredNode[] = stored.map((n) => ({ ...n }))
-  const visible = toClient(nodes)
+  // Whether the caller may edit each node is decided BEFORE this runs (pg: checkGrants; mock: Admin only), so here
+  // every node counts as editable and only the structural rules apply (names, depth, cycles, top level = Admin).
+  const visible = toClient(nodes).map((n) => ({ ...n, canEdit: true }))
   const done = (extra: Partial<Extract<ContentResult, { ok: true }>> = {}): ContentResult => {
     if (out) out.stored = nodes
     return { ok: true, nodes: toClient(nodes), ...extra }
@@ -246,7 +253,7 @@ export function applyOp(stored: readonly StoredNode[], actor: TreeActor, op: Con
       if (batch.length === 0) return fail('not_found', 'Nothing to restore.')
       const inBatch = new Set(batch.map((n) => n.id))
       const root = batch.find((n) => n.parentId === null || !inBatch.has(n.parentId))!
-      if (!canChangeNode(actor, root)) return fail('forbidden', 'You do not have permission to restore this item.')
+      if (!canChangeNode(actor, { ...root, canEdit: true })) return fail('forbidden', 'You do not have permission to restore this item.')
       if (root.parentId !== null && !visible.some((n) => n.id === root.parentId)) {
         return fail('conflict', 'Its folder was deleted too. Restore the folder first.')
       }

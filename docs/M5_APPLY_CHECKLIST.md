@@ -1,4 +1,4 @@
-# M5 Apply Checklist (migrations 003b and 004 to 013)
+# M5 Apply Checklist (migrations 003b and 004 to 014)
 
 **Where things run (ruling 2026-11-27):** the portal's tables live in `omnimetrics_portal` (owner `portal_owner`); `jaysnet_data` is an external source and receives only 004. **Follow section 0A**; sections 1 to 4 are the reference for each file. Earlier versions of this checklist, which applied everything to `jaysnet_data` as `jaysnet_admin`, are superseded.
 
@@ -10,7 +10,7 @@ The same order as section 0A (step numbers in brackets).
 2. **Database** `omnimetrics_portal` and `portal_owner`, **001**, copy of the legacy tables (0A steps 3 to 5).
 3. **003**, **003b** (0A steps 6, 7).
 4. **005, 006, 007, 008**, then **009, ONCE**, before any login is created by the portal; then set the director (0A step 8).
-5. **010** (with the M5 app release, section 3), then **011**, then **012**, then **013** (0A step 9).
+5. **010** (with the M5 app release, section 3), then **011**, then **012**, then **013**, then **014** (roles Admin/User, stage 5b; deployed WITH the 5b app release, see its row below) (0A step 9).
 6. **004**, in the external database `jaysnet_data` (0A step 10). It is independent of every other file; it is placed here so there is one order to follow.
 7. App env, restart the portal, sign in (0A step 11).
 8. Only then set **`SESSION_VERSION=1`** (section 9) and restart the portal.
@@ -32,10 +32,11 @@ Each is one transaction. Run with `-v ON_ERROR_STOP=1` (do NOT use `-1`; the fil
 | 009 `audit_backfill` | `portal_owner` | audit columns, WorldRisk backfill |
 | 010 `rls_grants` | `portal_owner` | RLS + grants to `portal_app` and `portal_platform`, credential function (apply WITH the M5 app release) |
 | 011 `seed_managed_sources` | `postgres` (bypasses RLS; the file refuses anyone else) | global host `localhost:5432` + one managed `env:` integration per org (no credential) |
+| 014 `roles_admin_user` | `portal_owner`, after 013, with the 5b app release (the old app cannot run on this shape and the new app cannot read the old one) | Roles become admin\|user (memberships, legacy `app_users.role` with default `user`, `hidden_roles` on datasets and fields), grant levels view\|edit. In order: viewer's edit/manage grants -> view, builder's and admin's manage -> edit, builder and viewer -> user, hidden from either -> hidden from user. Nobody is promoted, nothing gets wider, no privilege or policy changes. Per-account report (NOTICE + result set + one `migration.roles_to_user` audit row per account); keep it. |
 | 013 `dataset_rules` | `portal_owner`, after 010 and 011 (its pre-conditions check 010's grants) | `app_datasets` gains `stored_timezone` (default UTC) and `synced_at` (no scope column and no rules: Jay's ruling of 2026-12-09, filters are per dashboard); `app_dataset_fields` gains `listed` (new rows default to NOT listed), `source_type`, `missing`, and the type CHECK also allows `array` and `unsupported` (an unsupported column can never be listed). No grants issued (010's table-level grants already cover the columns). `base_filter_ref` stays and is UNUSED. |
 | 012 `session_version` | `portal_owner` | `app_users.token_version` + column UPDATE grant for `portal_app` (ending sessions; used only with `SESSION_VERSION=1`) |
 
-Apply order: the "Cut-over order" above. Rollback: 013 → 012 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 003b (004's rollback is independent too).
+Apply order: the "Cut-over order" above. Rollback: 014 → 013 → 012 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 003b (004's rollback is independent too).
 **Passwords are never in a file.** 003b and 004 create the roles with LOGIN and no password; Jay sets each one by hand with `\password` (section 1). A role without a password cannot log in (scram/md5).
 005 to 009 are safe for the CURRENT app (additive; legacy `app_users.role` and the old reads still work). 010 changes behaviour for it (see "010 cut-over").
 
@@ -149,12 +150,13 @@ done
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -c "UPDATE app_users SET is_platform_admin = true WHERE username = 'Jay'"
 ```
 
-**9. 010, 011, 012, 013:**
+**9. 010, 011, 012, 013, 014:**
 ```bash
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/010_rls_grants.sql.example
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/011_seed_managed_sources.sql.example
 psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.sql.example
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
+psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/014_roles_admin_user.sql.example 2>&1 | tee 014_report.txt   # KEEP 014_report.txt: the only record of who was builder and who was viewer
 ```
 Then the checks of section 2 against `omnimetrics_portal`.
 
@@ -193,6 +195,9 @@ sudo -u postgres psql -v ON_ERROR_STOP=1 -d omnimetrics_portal -f db/migrations/
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/012_session_version.sql.example
 # 013 (portal_owner), after 010 and 011 (stage 4b: field listing and stored time zone; needed by the datasets screen). Its own checks are in its header:
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.sql.example
+# 014 (portal_owner), after 013, together with the stage 5b app release (roles admin|user, grant levels view|edit). Runs one transaction and refuses if app_users has no active admin. KEEP THE REPORT:
+psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/014_roles_admin_user.sql.example 2>&1 | tee 014_report.txt
+# Its checks (also in its header): CHECK definitions admin|user (x4) and view|edit; SELECT role, count(*) FROM app_users GROUP BY 1 shows only admin and user; one audit row per account (action migration.roles_to_user).
 # 004 (postgres, in the EXTERNAL database: the only change to it). Copy, edit the timezone lines only if pre-flight 7 says so, then:
 sudo -u postgres psql -v ON_ERROR_STOP=1 -d jaysnet_data -f db/migrations/004_portal_reader_roles.sql
 ```
@@ -362,7 +367,11 @@ Then run the behavioural smoke test again against the real roles' semantics in p
 
 This undoes single migrations inside `omnimetrics_portal`. To go back to the old database altogether, use the rollback in section 0A.
 
-**013 first** (it drops the new columns, so time zones and listing choices are lost; restoring the old type CHECK fails while any `array` or `unsupported` field row exists: delete those rows first):
+**014 first** (the 5b app release must be rolled back first; 014 CANNOT restore who was a builder: admins stay, everyone else returns as viewer, set builders back by hand from 014_report.txt; narrowed grants and hidden_roles are not widened again):
+```bash
+psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/014_roles_admin_user.down.sql.example 2>&1 | tee 014_down_report.txt
+```
+**Then 013** (it drops the new columns, so time zones and listing choices are lost; restoring the old type CHECK fails while any `array` or `unsupported` field row exists: delete those rows first):
 ```bash
 psql -v ON_ERROR_STOP=1 -v app_role=portal_app -v platform_role=portal_platform -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/013_dataset_rules.down.sql.example
 ```
@@ -398,11 +407,11 @@ Re-run 011: both NOTICEs read `inserted 0`. As `portal_app` (psql, inside a tran
 - Remove the throwaway pieces when done if wanted: `sudo -u postgres psql -d postgres -v teardown=1 -f db/test/setup_test_db.sql` (drops `portal_test` and the three test roles only).
 - Not in 005 to 010 (separate later files): `app_totp_secrets`, dropping legacy `app_users.role`, and the first two named datasets.
 
-## 6. Smoke test in the throwaway database (BEFORE section 1, and again after any edit to 006/007/010/012/013)
+## 6. Smoke test in the throwaway database (BEFORE section 1, and again after any edit to 006/007/010/012/013/014)
 
 `portal_test` only; never `jaysnet_data`. The file refuses to run elsewhere, runs inside one transaction and always ends with `ROLLBACK`.
 ```bash
-# first: sudo bash db/test/rebuild_portal_test.sh.example   (001, 005-013, fresh passwords). Then, from the repository root:
+# first: sudo bash db/test/rebuild_portal_test.sh.example   (001, 005-014, fresh passwords). Then, from the repository root:
 for who in APP PLATFORM; do
   psql -q -v ON_ERROR_STOP=1 "$(grep "^TEST_DATABASE_URL_$who=" apps/web/.env.test | cut -d= -f2-)" -f db/test/smoke_m5.sql.example 2>&1 | grep -E 'FAIL|SKIP|passed'
 done
@@ -410,6 +419,9 @@ done
 011 (applied by the rebuild script) is the only way to create an `env:` row, and tests 535 to 538 (UPDATE and DELETE of an env: row touch 0 rows; other org cannot touch it) use it. Without it they print `SKIP`.
 New in this version, all as `portal_test_app`: 250 to 252 (INSERT, UPDATE, DELETE on `app_allowed_hosts` refused by privilege), 535 to 538 (env: row), 131 (no org-owned host rows without context; the global `localhost` row is readable by design); 412 now uses `RETURNING id` (a constant RETURNING does not trigger the SELECT policy).
 Tests 540 to 547 and 771 are the 012 checks (column, default, grants, a bump). Tests 550 to 553, 556 to 561 and 772 are the 013 checks (columns and defaults, the time zone CHECK, unsupported columns never listed, the composite foreign key, grants; 554 and 555, the rules and scope CHECKs, were removed in stage 4b-simplify). Expected: one line each, `smoke_m5 (portal_test_app): N passed, 0 FAILED, 0 skipped` and `smoke_m5 (portal_test_platform): N passed, 0 FAILED, 0 skipped`; no line starting `FAIL` or `SKIP`. Any FAIL line names the test number, what was expected and what happened: stop, do not apply to the real databases, send the output back.
+
+Tests 610 to 624 and 734 to 737 are the 014 checks (old role names and `manage` refused, `admin`, `user`, `view`, `edit` accepted, hidden_roles, default, RLS still forced, no new privilege).
+**The migration test** (rebuilds `portal_test` to the OLD shape, seeds builders, viewers, all grant levels and every hidden_roles combination, applies 014, asserts, applies the down): `sudo bash db/test/migration_014_test.sh.example`, must end `0 FAILED`. It leaves `portal_test` on the old shape: run the normal rebuild afterwards.
 
 ## 7. Open points (decide before the M5 release)
 
@@ -426,7 +438,7 @@ Needs `apps/web/.env.test` (git-ignored) with `TEST_DATABASE_URL_APP` and `TEST_
 
 ```bash
 cd /opt/omnimetrics-portal
-sudo bash db/test/rebuild_portal_test.sh.example   # drops and recreates portal_test (001, 005-013), new passwords into .env.test
+sudo bash db/test/rebuild_portal_test.sh.example   # drops and recreates portal_test (001, 005-014), new passwords into .env.test
                                                    # must end with "ready for pnpm test:db"
 pnpm test:db                                       # pg repositories: contract, isolation matrix, grants, context, session version
 pnpm test                                          # unit tests (no database)

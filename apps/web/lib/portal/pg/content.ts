@@ -10,7 +10,7 @@ import type { Tx } from './tx'
 /** Live nodes of this organisation that this user may see. */
 export async function tree(ctx: OrgCtx): Promise<ContentNode[]> {
   requireView(ctx)
-  return withOrg(ctx, async (tx) => visibleNodes(await loadTree(tx, ctx)))
+  return withOrg(ctx, async (tx) => visibleNodes(await loadTree(tx, ctx), ctx))
 }
 
 /**
@@ -31,7 +31,7 @@ export async function apply(ctx: OrgCtx, op: ContentOp): Promise<ContentResult> 
       const result = applyOp(before.stored, ctx, op, out)
       if (!result.ok) return result
       const extra = await persist(tx, ctx, op, before.stored, out.stored!, result)
-      return { ok: true, nodes: visibleNodes(await loadTree(tx, ctx)), ...extra }
+      return { ok: true, nodes: visibleNodes(await loadTree(tx, ctx), ctx), ...extra }
     })
   } catch (error) {
     const mapped = contentErrorFrom(error, op)
@@ -45,15 +45,15 @@ export async function apply(ctx: OrgCtx, op: ContentOp): Promise<ContentResult> 
  * does not exist (the same text applyOp uses). Returns null when applyOp may decide.
  */
 function checkGrants(t: LoadedTree, ctx: OrgCtx, op: ContentOp): ContentResult | null {
-  const mayEdit = ctx.capabilities.includes('dashboards.edit')
   const missing = (error: string): ContentResult => ({ ok: false, code: 'not_found', error })
   const forbidden = (error: string): ContentResult => ({ ok: false, code: 'forbidden', error })
-  const needsGrant = mayEdit && !isOrgAdmin(ctx) // without the capability applyOp itself refuses
+  // Edit comes from being an Admin, or from an edit grant on the node (and what is below it): nothing else.
+  const needsGrant = !isOrgAdmin(ctx)
   const canEdit = (id: string) => atLeast(t, id, 'edit')
 
   switch (op.op) {
     case 'create':
-      if (!mayEdit || op.parentId === null) return null
+      if (op.parentId === null) return null // applyOp: only an Admin creates top-level folders
       if (!t.visible.has(op.parentId)) return missing('That folder no longer exists.')
       return needsGrant && !canEdit(op.parentId) ? forbidden('You do not have permission to edit dashboards here.') : null
     case 'rename':
@@ -61,7 +61,7 @@ function checkGrants(t: LoadedTree, ctx: OrgCtx, op: ContentOp): ContentResult |
       return needsGrant && !canEdit(op.id) ? forbidden('You do not have permission to rename this item.') : null
     case 'move':
       if (!t.visible.has(op.id)) return missing('That item no longer exists.')
-      if (mayEdit && op.parentId !== null && !t.visible.has(op.parentId)) return { ok: false, code: 'invalid', error: 'Target folder not found.' }
+      if (op.parentId !== null && !t.visible.has(op.parentId)) return { ok: false, code: 'invalid', error: 'Target folder not found.' }
       return needsGrant && (!canEdit(op.id) || (op.parentId !== null && !canEdit(op.parentId))) ? forbidden('You do not have permission to move this item.') : null
     case 'delete': {
       if (!t.visible.has(op.id)) return missing('That item no longer exists.')

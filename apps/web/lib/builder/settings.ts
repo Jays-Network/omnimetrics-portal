@@ -96,7 +96,7 @@ export const DashSettingsSchema = z
     general: z.object({
       description: z.string().max(500).default(''),
       tags: z.array(z.string().min(1).max(32)).max(20).default([]),
-      /** Read-only hides Edit from builders. Org admins and the director can still change it. */
+      /** Read-only hides Edit from Users. Org admins and the director can still change it. */
       editable: z.boolean().default(true),
     }).strict().default({}),
     time: z.object({
@@ -171,9 +171,12 @@ export function variableFilters(filters: readonly { field: string; value: unknow
   return out
 }
 
-/** Edit rule: builders lose Edit when the dashboard is read-only; org admins and the director keep it. */
-export function canEditDashboard(a: { role: string; isPlatform: boolean; capabilities: readonly string[] }, settings: Pick<DashSettings, 'general'>): boolean {
-  if (!a.capabilities.includes('dashboards.edit')) return false
+/**
+ * Read-only rule ONLY: a User with an edit grant loses Edit when the dashboard is read-only; org admins and the
+ * director keep it. Whether the caller may edit THIS node at all (Admin, or an edit grant) is decided separately
+ * by the access level (`yourAccess`, pg loadTree).
+ */
+export function canEditDashboard(a: { role: string; isPlatform: boolean }, settings: Pick<DashSettings, 'general'>): boolean {
   if (a.isPlatform || a.role === 'admin') return true
   return settings.general.editable
 }

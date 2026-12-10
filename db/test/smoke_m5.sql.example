@@ -1,5 +1,6 @@
 -- smoke_m5.sql.example
--- Behavioural smoke test of migrations 005-010, 012 and 013 in the THROWAWAY database portal_test.
+-- Behavioural smoke test of migrations 005-010 and 012-014 in the THROWAWAY database portal_test.
+-- 014 tests (610-624, 734-737): the role CHECKs admin|user, the grant levels view|edit, hidden_roles admin|user, nothing else changed.
 -- 012 must be applied (db/test/rebuild_portal_test.sh.example does it), otherwise tests 540-547 FAIL.
 -- 012 tests (540-547, 771): token_version is INTEGER NOT NULL DEFAULT 0; every login is at 0; the app role
 -- can read and UPDATE it but not INSERT it, has no table-wide UPDATE and cannot write is_platform_admin;
@@ -165,7 +166,7 @@ BEGIN
           (140, 'app', 'a_user_only', 'no org, user A: only own membership (self_read)', $q$SELECT count(*)::text FROM app_memberships$q$, '1', NULL),
           (141, 'app', 'a_user_only', 'no org: content still invisible', $q$SELECT count(*)::text FROM app_content_nodes$q$, '0', NULL),
           -- ===== 2xx: tenant isolation, writes into org B from context A ==========================
-          (200, 'app', 'a', 'INSERT into org B: memberships',      $q$INSERT INTO app_memberships (org_id, user_id, role) VALUES ({org_b}, {user_a}, 'viewer')$q$, 'ERR:row-level security', NULL),
+          (200, 'app', 'a', 'INSERT into org B: memberships',      $q$INSERT INTO app_memberships (org_id, user_id, role) VALUES ({org_b}, {user_a}, 'user')$q$, 'ERR:row-level security', NULL),
           (201, 'app', 'a', 'INSERT into org B: user_projects',    $q$INSERT INTO app_user_projects (org_id, user_id, folder_name) VALUES ({org_b}, {user_b}, 'x')$q$, 'ERR:row-level security', NULL),
           (202, 'app', 'a', 'INSERT into org B: content_nodes',    $q$INSERT INTO app_content_nodes (org_id, kind, name) VALUES ({org_b}, 'folder', 'x')$q$, 'ERR:row-level security', NULL),
           (203, 'app', 'a', 'INSERT into org B: dashboard_versions', $q$INSERT INTO app_dashboard_versions (org_id, node_id, version, spec) VALUES ({org_b}, {b_dash}, 2, '{}')$q$, 'ERR:row-level security', NULL),
@@ -261,6 +262,23 @@ BEGIN
           (601, 'app', 'a', 'another user''s scope write refused', $q$INSERT INTO app_settings (scope, user_id, key, value) VALUES ('user', {user_b}, 'language', '"en"')$q$, 'ERR:row-level security', NULL),
           (602, 'app', 'a', 'org scope write in the own org allowed', $q$INSERT INTO app_settings (scope, org_id, key, value) VALUES ('org', app_current_org(), 'timeZone', '"UTC"')$q$, 'OK', NULL),
           (603, 'app', 'a', 'own user scope write allowed', $q$INSERT INTO app_settings (scope, user_id, key, value) VALUES ('user', app_current_user(), 'timeZone', '"UTC"')$q$, 'OK', NULL),
+          -- ===== 61x: migration 014 (roles admin|user, grant levels view|edit) =====================
+          -- the old names are refused, the new ones accepted (the fixture membership is an admin, the fixture grant is "edit")
+          (610, 'app', 'a', '014: membership role builder refused',  $q$UPDATE app_memberships SET role = 'builder' WHERE org_id = {org_a}$q$, 'ERR:app_memberships_role_check', NULL),
+          (611, 'app', 'a', '014: membership role viewer refused',   $q$UPDATE app_memberships SET role = 'viewer' WHERE org_id = {org_a}$q$, 'ERR:app_memberships_role_check', NULL),
+          (612, 'app', 'a', '014: membership role user accepted',    $q$UPDATE app_memberships SET role = 'user' WHERE org_id = {org_a}$q$, 'OK', NULL),
+          (613, 'app', 'a', '014: membership role admin accepted',   $q$UPDATE app_memberships SET role = 'admin' WHERE org_id = {org_a}$q$, 'OK', NULL),
+          (614, 'app', 'a', '014: grant level manage refused',       $q$UPDATE app_grants SET access = 'manage' WHERE org_id = {org_a}$q$, 'ERR:app_grants_access_check', NULL),
+          (615, 'app', 'a', '014: grant level view accepted',        $q$UPDATE app_grants SET access = 'view' WHERE org_id = {org_a}$q$, 'OK', NULL),
+          (616, 'app', 'a', '014: grant level edit accepted',        $q$UPDATE app_grants SET access = 'edit' WHERE org_id = {org_a}$q$, 'OK', NULL),
+          (617, 'app', 'a', '014: dataset hidden from builder refused', $q$UPDATE app_datasets SET hidden_roles = ARRAY['builder'] WHERE org_id = {org_a}$q$, 'ERR:app_datasets_hidden_roles_check', NULL),
+          (618, 'app', 'a', '014: field hidden from viewer refused',    $q$UPDATE app_dataset_fields SET hidden_roles = ARRAY['viewer'] WHERE org_id = {org_a}$q$, 'ERR:app_dataset_fields_hidden_roles_check', NULL),
+          (619, 'app', 'a', '014: dataset and field hidden from admin and user accepted', $q$WITH d AS (UPDATE app_datasets SET hidden_roles = ARRAY['admin', 'user'] WHERE org_id = {org_a} RETURNING 1), f AS (UPDATE app_dataset_fields SET hidden_roles = ARRAY['user'] WHERE org_id = {org_a} RETURNING 1) SELECT ((SELECT count(*) FROM d) >= 1 AND (SELECT count(*) FROM f) >= 1)::text$q$, 'true', NULL),
+          (620, 'app', 'none', '014: the legacy role CHECK names admin and user only', $q$SELECT (pg_get_constraintdef(oid) ~ 'admin' AND pg_get_constraintdef(oid) ~ 'user' AND pg_get_constraintdef(oid) !~ 'builder|viewer')::text FROM pg_constraint WHERE conname = 'app_users_role_check'$q$, 'true', NULL),
+          (621, 'app', 'none', '014: the legacy role default is user', $q$SELECT (pg_get_expr(d.adbin, d.adrelid) LIKE '''user''%')::text FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'app_users'::regclass AND a.attname = 'role'$q$, 'true', NULL),
+          (622, 'app', 'none', '014: a new login written the way the app writes it gets role user, and the old names are refused', $q$INSERT INTO app_users (username, email, hashed_password, role) VALUES ('smoke_old_role', 'smoke_old_role@example.test', 'x', 'builder')$q$, 'ERR:app_users_role_check', NULL),
+          (623, 'app', 'none', '014: the app role holds no new privilege (still no TRUNCATE on memberships and grants)', $q$SELECT (NOT has_table_privilege(current_user, 'app_memberships', 'TRUNCATE') AND NOT has_table_privilege(current_user, 'app_grants', 'TRUNCATE'))::text$q$, 'true', NULL),
+          (624, 'app', 'none', '014: row security is still enabled and forced on memberships, grants, datasets and fields', $q$SELECT (count(*) = 4)::text FROM pg_class WHERE relname IN ('app_memberships', 'app_grants', 'app_datasets', 'app_dataset_fields') AND relrowsecurity AND relforcerowsecurity$q$, 'true', NULL),
           -- ===== 7xx: platform role ===============================================================
           (700, 'platform', 'none', 'app_is_platform() is true for the platform role', $q$SELECT app_is_platform()::text$q$, 'true', NULL),
           (701, 'app',      'a',    'app_is_platform() is false for portal_app',      $q$SELECT app_is_platform()::text$q$, 'false', NULL),
@@ -272,7 +290,11 @@ BEGIN
           (771, 'platform', 'none', '012: platform role has no SELECT or UPDATE on app_users columns', $q$SELECT has_any_column_privilege(current_user, 'app_users', 'SELECT,UPDATE')::text$q$, 'false', NULL),
           (772, 'platform', 'none', '013: platform role has no SELECT or UPDATE on any dataset column', $q$SELECT has_any_column_privilege(current_user, 'app_datasets', 'SELECT,UPDATE')::text$q$, 'false', NULL),
           (730, 'platform', 'none', 'memberships readable without org context', $q$SELECT (count(*) >= 0)::text FROM app_memberships$q$, 'true', NULL),
-          (731, 'platform', 'none', 'membership INSERT passes RLS (fails later on the user FK)', $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'viewer' FROM app_orgs LIMIT 1$q$, 'ERR:foreign key', NULL),
+          (731, 'platform', 'none', 'membership INSERT passes RLS (fails later on the user FK)', $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'user' FROM app_orgs LIMIT 1$q$, 'ERR:foreign key', NULL),
+          (734, 'platform', 'none', '014: membership role builder refused', $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'builder' FROM app_orgs LIMIT 1$q$, 'ERR:app_memberships_role_check', NULL),
+          (735, 'platform', 'none', '014: membership role viewer refused',  $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'viewer' FROM app_orgs LIMIT 1$q$, 'ERR:app_memberships_role_check', NULL),
+          (736, 'platform', 'none', '014: membership role admin passes the CHECK (fails later on the user FK)', $q$INSERT INTO app_memberships (org_id, user_id, role) SELECT id, gen_random_uuid(), 'admin' FROM app_orgs LIMIT 1$q$, 'ERR:foreign key', NULL),
+          (737, 'platform', 'none', '014: the platform role still has no privilege on grants', $q$SELECT has_any_column_privilege(current_user, 'app_grants', 'SELECT,INSERT,UPDATE')::text$q$, 'false', NULL),
           (732, 'platform', 'none', 'membership UPDATE allowed', $q$UPDATE app_memberships SET is_active = false$q$, 'OK', NULL),
           (733, 'platform', 'none', 'membership DELETE denied',  $q$DELETE FROM app_memberships$q$, 'ERR:permission denied', NULL),
           (740, 'platform', 'none', 'global host INSERT allowed', $q$INSERT INTO app_allowed_hosts (host, port_min, port_max) VALUES ('example.test', 1, 2)$q$, 'OK', NULL),

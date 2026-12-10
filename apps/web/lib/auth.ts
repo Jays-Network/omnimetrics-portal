@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers'
 import type { NextRequest, NextResponse } from 'next/server'
-import { ROLES, type Role, type User } from '@omnimetrics/types'
+import type { User } from '@omnimetrics/types'
 import { getDb } from '@/lib/db'
 import {
   AUTH_COOKIE_NAME,
@@ -118,7 +118,6 @@ interface UserRow {
   id: string
   username: string
   email: string
-  role: string
   is_active: boolean
   token_version?: number
 }
@@ -128,20 +127,19 @@ async function loadUser(userId: string): Promise<Loaded> {
   // Two whole statements: with the flag off the SQL must not name a column that may not exist yet.
   const rows = sessionVersionEnabled()
     ? await sql<UserRow[]>`
-    SELECT id, username, email, role, is_active, token_version FROM app_users WHERE id = ${userId}
+    SELECT id, username, email, is_active, token_version FROM app_users WHERE id = ${userId}
   `
     : await sql<UserRow[]>`
-    SELECT id, username, email, role, is_active FROM app_users WHERE id = ${userId}
+    SELECT id, username, email, is_active FROM app_users WHERE id = ${userId}
   `
   const row = rows[0]
-  if (!row || !row.is_active || !(ROLES as readonly string[]).includes(row.role)) return { user: null }
-  const role = row.role as Role
+  if (!row || !row.is_active) return { user: null }
 
-  // Only app_users is read (no RLS), so this works before and after migration 010. Tracking scope is per
-  // organisation (app_user_projects) and will be loaded on demand through withOrg in the tracking stage; until
-  // then non-admins carry [] (sees nothing). allowed_projects is null ONLY for the legacy global admin.
-  const allowedProjects: string[] | null = role === 'admin' ? null : []
-  const user: User = { id: row.id, username: row.username, email: row.email, role, allowed_projects: allowedProjects }
+  // Only app_users is read (no RLS), so this works before and after migration 010. The legacy app_users.role is
+  // NOT read (a stale builder/viewer value must never lock anyone out; the role lives in app_memberships and is
+  // read by requireOrg). Tracking scope is per organisation (app_user_projects) and will be loaded on demand
+  // through withOrg in the tracking stage; until then allowed_projects is [].
+  const user: User = { id: row.id, username: row.username, email: row.email, allowed_projects: [] }
   return { user, tokenVersion: row.token_version }
 }
 
@@ -190,7 +188,7 @@ async function authenticateToken(token: string | undefined): Promise<User> {
 
 /**
  * For API route handlers. Verifies the omnimetrics_token cookie (identity), then
- * loads role, is_active and allowed_projects from the database (cached 60s).
+ * loads is_active and allowed_projects from the database (cached 60s).
  * Throws AuthError (401/503). Every protected API route must call this.
  */
 export async function requireAuth(request: NextRequest): Promise<User> {

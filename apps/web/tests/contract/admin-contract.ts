@@ -16,14 +16,15 @@ export interface AdminWorld {
   directorB: OrgAccess
   /** Organisation A: exactly ONE active admin (orgAdmin). */
   orgAdmin: OrgAccess
-  builder: OrgAccess
-  viewer: OrgAccess
+  /** Two Users of organisation A. */
+  user: OrgAccess
+  user2: OrgAccess
   /** Admin of organisation B. */
   other: OrgAccess
-  people: { director: Person; orgAdmin: Person; builder: Person; viewer: Person; other: Person }
+  people: { director: Person; orgAdmin: Person; user: Person; user2: Person; other: Person }
   /** An existing login with no membership anywhere. */
   linkable: Person
-  /** Fixture: makes an existing login a viewer of organisation A. */
+  /** Fixture: makes an existing login a User of organisation A. */
   joinA(who: Person): Promise<void>
   /** Makes new names unique in a shared database. */
   tag: string
@@ -43,7 +44,7 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
     const NOT_FOUND = { ok: false, code: 'not_found' }
     const FORBIDDEN = { ok: false, code: 'forbidden' }
     const newName = () => `ct.${randomUUID().slice(0, 10)}`
-    const add = async (ctx: OrgAccess, actor: Person, role: 'admin' | 'builder' | 'viewer' = 'viewer') => {
+    const add = async (ctx: OrgAccess, actor: Person, role: 'admin' | 'user' = 'user') => {
       const username = newName()
       const r = await w.portal.users.add(ctx, actor, { username, email: `${username}@contract.invalid`, role })
       if (!r.ok) throw new Error(`add: ${r.code} ${r.error}`)
@@ -55,12 +56,12 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
       return r.members.map((m) => m.userId)
     }
 
-    it('builders and viewers get not_found on every member function', async () => {
+    it('Users get not_found on every member function', async () => {
       const { users, accounts } = w.portal
-      for (const [ctx, who] of [[w.builder, w.people.builder], [w.viewer, w.people.viewer]] as const) {
+      for (const [ctx, who] of [[w.user, w.people.user], [w.user2, w.people.user2]] as const) {
         expect(await users.list(ctx)).toMatchObject(NOT_FOUND)
-        expect(await users.add(ctx, who, { username: newName(), email: `${newName()}@contract.invalid`, role: 'viewer' })).toMatchObject(NOT_FOUND)
-        expect(await users.link(ctx, who, { username: 'any.login', role: 'viewer' })).toMatchObject(NOT_FOUND)
+        expect(await users.add(ctx, who, { username: newName(), email: `${newName()}@contract.invalid`, role: 'user' })).toMatchObject(NOT_FOUND)
+        expect(await users.link(ctx, who, { username: 'any.login', role: 'user' })).toMatchObject(NOT_FOUND)
         expect(await users.update(ctx, who, w.people.orgAdmin.id, { active: false })).toMatchObject(NOT_FOUND)
         expect(await accounts.resetPassword(ctx, who, w.people.orgAdmin.id)).toMatchObject(NOT_FOUND)
       }
@@ -69,15 +70,15 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
     it('lists the members of this organisation only, with role and active flag', async () => {
       const r = await w.portal.users.list(w.orgAdmin)
       if (!r.ok) throw new Error(r.error)
-      expect(r.members).toContainEqual(expect.objectContaining({ userId: w.people.builder.id, role: 'builder', active: true }))
+      expect(r.members).toContainEqual(expect.objectContaining({ userId: w.people.user.id, role: 'user', active: true }))
       expect(r.members.map((m) => m.userId)).not.toContain(w.people.other.id)
       expect(JSON.stringify(r)).not.toMatch(/password|\$2[aby]\$/i)
     })
 
     it('adds a new login and returns the one-time password in that response only', async () => {
-      const r = await add(w.orgAdmin, w.people.orgAdmin, 'builder')
+      const r = await add(w.orgAdmin, w.people.orgAdmin, 'user')
       expect(r.oneTimePassword.length).toBeGreaterThanOrEqual(16)
-      expect(r.member).toMatchObject({ role: 'builder', active: true, isPlatform: false })
+      expect(r.member).toMatchObject({ role: 'user', active: true, isPlatform: false })
       expect(JSON.stringify(r.member)).not.toContain(r.oneTimePassword)
       expect(JSON.stringify(await w.portal.users.list(w.orgAdmin))).not.toContain(r.oneTimePassword)
       expect(JSON.stringify(await w.audit())).not.toContain(r.oneTimePassword)
@@ -95,7 +96,7 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
         { username: w.people.director.username, email: free() }, // the director's
       ]
       for (const a of attempts) {
-        const r = await w.portal.users.add(w.orgAdmin, w.people.orgAdmin, { ...a, role: 'viewer' })
+        const r = await w.portal.users.add(w.orgAdmin, w.people.orgAdmin, { ...a, role: 'user' })
         // A seeded username may not satisfy the new-login pattern; that answer says nothing about existence either.
         expect(r, a.username).toMatchObject({ ok: false, code: 'invalid' })
         if (!r.ok && /^[a-z0-9._-]{3,40}$/.test(a.username)) expect(r.error).toBe(NAME_UNAVAILABLE)
@@ -103,20 +104,20 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
     })
 
     it('an admin of A cannot list, update or reset a member of B', async () => {
-      const theirs = await add(w.other, w.people.other, 'builder')
+      const theirs = await add(w.other, w.people.other, 'user')
       expect(await memberIds(w.orgAdmin)).not.toContain(theirs.member.userId)
       for (const id of [theirs.member.userId, w.people.other.id, randomUUID()]) {
         expect(await w.portal.users.update(w.orgAdmin, w.people.orgAdmin, id, { active: false })).toMatchObject(NOT_FOUND)
-        expect(await w.portal.users.update(w.orgAdmin, w.people.orgAdmin, id, { role: 'viewer' })).toMatchObject(NOT_FOUND)
+        expect(await w.portal.users.update(w.orgAdmin, w.people.orgAdmin, id, { role: 'user' })).toMatchObject(NOT_FOUND)
         expect(await w.portal.accounts.resetPassword(w.orgAdmin, w.people.orgAdmin, id)).toMatchObject(NOT_FOUND)
       }
       const after = await w.portal.users.list(w.other)
-      expect(after.ok && after.members.find((m) => m.userId === theirs.member.userId)).toMatchObject({ role: 'builder', active: true })
+      expect(after.ok && after.members.find((m) => m.userId === theirs.member.userId)).toMatchObject({ role: 'user', active: true })
     })
 
     it('nobody changes, deactivates or resets themselves', async () => {
       const me = w.people.orgAdmin
-      for (const patch of [{ role: 'viewer' as const }, { active: false }]) {
+      for (const patch of [{ role: 'user' as const }, { active: false }]) {
         expect(await w.portal.users.update(w.orgAdmin, me, me.id, patch)).toMatchObject({ ok: false, code: 'invalid', error: OWN_MEMBERSHIP })
       }
       expect(await w.portal.accounts.resetPassword(w.orgAdmin, me, me.id)).toMatchObject({ ok: false, code: 'invalid', error: OWN_RESET })
@@ -126,23 +127,23 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
       const { users } = w.portal
       const d = w.people.director
       const only = w.people.orgAdmin.id
-      for (const patch of [{ role: 'builder' as const }, { active: false }]) {
+      for (const patch of [{ role: 'user' as const }, { active: false }]) {
         expect(await users.update(w.director, d, only, patch)).toMatchObject({ ok: false, code: 'invalid', error: LAST_ADMIN })
       }
       const second = (await add(w.orgAdmin, w.people.orgAdmin, 'admin')).member.userId
-      expect(await users.update(w.director, d, only, { role: 'builder' })).toMatchObject({ ok: true, member: { role: 'builder' } })
+      expect(await users.update(w.director, d, only, { role: 'user' })).toMatchObject({ ok: true, member: { role: 'user' } })
       expect(await users.update(w.director, d, second, { active: false })).toMatchObject({ ok: false, error: LAST_ADMIN })
       // an inactive admin does not count
       expect(await users.update(w.director, d, only, { role: 'admin', active: false })).toMatchObject({ ok: true })
-      expect(await users.update(w.director, d, second, { role: 'viewer' })).toMatchObject({ ok: false, error: LAST_ADMIN })
+      expect(await users.update(w.director, d, second, { role: 'user' })).toMatchObject({ ok: false, error: LAST_ADMIN })
     })
 
     it('only the director links an existing login', async () => {
       const { users } = w.portal
       const d = w.people.director
-      const input = { username: w.linkable.username, role: 'viewer' as const }
+      const input = { username: w.linkable.username, role: 'user' as const }
       expect(await users.link(w.orgAdmin, w.people.orgAdmin, input)).toMatchObject(FORBIDDEN)
-      expect(await users.link(w.directorB, d, { username: 'nobody.has.this', role: 'viewer' })).toMatchObject({ ok: false, code: 'invalid' })
+      expect(await users.link(w.directorB, d, { username: 'nobody.has.this', role: 'user' })).toMatchObject({ ok: false, code: 'invalid' })
       expect(await users.link(w.directorB, d, input)).toMatchObject({ ok: true })
       expect(await users.link(w.directorB, d, input)).toMatchObject({ ok: false, code: 'invalid' })
       expect((await w.audit()).filter((e) => e.action === 'user.link').map((e) => [e.orgId, e.userId])).toEqual([[w.directorB.org.id, d.id]])
@@ -151,7 +152,7 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
     it('an org admin cannot reset a login shared with another organisation; the director can', async () => {
       const d = w.people.director
       await w.joinA(w.linkable)
-      expect(await w.portal.users.link(w.directorB, d, { username: w.linkable.username, role: 'viewer' })).toMatchObject({ ok: true })
+      expect(await w.portal.users.link(w.directorB, d, { username: w.linkable.username, role: 'user' })).toMatchObject({ ok: true })
       expect(await w.portal.accounts.resetPassword(w.orgAdmin, w.people.orgAdmin, w.linkable.id)).toMatchObject({ ...FORBIDDEN, error: SHARED_LOGIN })
       expect(await w.portal.accounts.resetPassword(w.director, d, w.linkable.id)).toMatchObject({ ok: true })
     })
@@ -203,7 +204,7 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
       const d = w.people.director
       expect(await organisations.create(w.orgAdmin, w.people.orgAdmin, 'Nope Ltd')).toMatchObject(FORBIDDEN)
       expect(await organisations.update(w.orgAdmin, w.people.orgAdmin, w.orgAdmin.org.id, { status: 'suspended' })).toMatchObject(FORBIDDEN)
-      expect(await organisations.list(w.builder)).toMatchObject(FORBIDDEN)
+      expect(await organisations.list(w.user)).toMatchObject(FORBIDDEN)
       const own = await organisations.list(w.orgAdmin)
       expect(own.ok && own.orgs.map((o) => o.id)).toEqual([w.orgAdmin.org.id])
 
@@ -234,30 +235,30 @@ export function adminContract(label: string, setup: () => Promise<AdminWorld>, t
         if (!r.ok) throw new Error(r.error)
         return r.view
       }
-      expect(await settings.set(w.viewer, w.people.viewer, 'org', { timeFormat: '12' })).toMatchObject(FORBIDDEN)
-      expect(await settings.set(w.viewer, w.people.viewer, 'system', { timeFormat: '12' })).toMatchObject(FORBIDDEN)
+      expect(await settings.set(w.user2, w.people.user2, 'org', { timeFormat: '12' })).toMatchObject(FORBIDDEN)
+      expect(await settings.set(w.user2, w.people.user2, 'system', { timeFormat: '12' })).toMatchObject(FORBIDDEN)
       expect(await settings.set(w.orgAdmin, w.people.orgAdmin, 'system', { timeFormat: '12' })).toMatchObject(FORBIDDEN)
       expect(await settings.set(w.director, w.people.director, 'system', { region: 'gb' })).toMatchObject({ ok: true })
       for (const bad of [{ nope: 'x' }, { timeFormat: '13' }]) {
         expect(await settings.set(w.orgAdmin, w.people.orgAdmin, 'org', bad as unknown as PartialSettings)).toMatchObject({ ok: false, code: 'invalid' })
       }
-      expect(await settings.set(w.viewer, w.people.viewer, 'user', {}, ['nope' as never])).toMatchObject({ ok: false, code: 'invalid' })
+      expect(await settings.set(w.user2, w.people.user2, 'user', {}, ['nope' as never])).toMatchObject({ ok: false, code: 'invalid' })
 
       expect(await settings.set(w.orgAdmin, w.people.orgAdmin, 'org', { dateFormat: 'DMY' })).toMatchObject({ ok: true })
-      expect(await settings.set(w.viewer, w.people.viewer, 'user', { dateFormat: 'long' })).toMatchObject({ ok: true })
-      expect((await view(w.viewer, w.people.viewer)).effective).toMatchObject({ value: { dateFormat: 'long' }, source: { dateFormat: 'user' } })
-      expect((await view(w.builder, w.people.builder)).user).toEqual({})
-      expect((await view(w.builder, w.people.builder)).effective.source.dateFormat).toBe('org')
+      expect(await settings.set(w.user2, w.people.user2, 'user', { dateFormat: 'long' })).toMatchObject({ ok: true })
+      expect((await view(w.user2, w.people.user2)).effective).toMatchObject({ value: { dateFormat: 'long' }, source: { dateFormat: 'user' } })
+      expect((await view(w.user, w.people.user)).user).toEqual({})
+      expect((await view(w.user, w.people.user)).effective.source.dateFormat).toBe('org')
       expect((await view(w.other, w.people.other)).org).toEqual({})
-      expect(await settings.set(w.viewer, w.people.viewer, 'user', {}, ['dateFormat'])).toMatchObject({ ok: true })
-      expect((await view(w.viewer, w.people.viewer)).effective.value.dateFormat).toBe('DMY')
+      expect(await settings.set(w.user2, w.people.user2, 'user', {}, ['dateFormat'])).toMatchObject({ ok: true })
+      expect((await view(w.user2, w.people.user2)).effective.value.dateFormat).toBe('DMY')
     })
 
     it('audits admin changes with the organisation and the actor, and no secrets', async () => {
       const me = w.people.orgAdmin
       const orgId = w.orgAdmin.org.id
-      const m = await add(w.orgAdmin, me)
-      await w.portal.users.update(w.orgAdmin, me, m.member.userId, { role: 'builder' })
+      const m = await add(w.orgAdmin, me, 'admin')
+      await w.portal.users.update(w.orgAdmin, me, m.member.userId, { role: 'user' })
       const r = await w.portal.accounts.resetPassword(w.orgAdmin, me, m.member.userId)
       await w.portal.settings.set(w.orgAdmin, me, 'org', { timeFormat: '12' })
       const rows = (await w.audit()).filter((e) => e.userId === me.id)

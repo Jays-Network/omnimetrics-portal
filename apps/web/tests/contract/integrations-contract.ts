@@ -12,8 +12,8 @@ export interface IntegrationsWorld {
   director: OrgAccess
   /** Organisation A. */
   orgAdmin: OrgAccess
-  builder: OrgAccess
-  viewer: OrgAccess
+  /** A User of organisation A. */
+  user: OrgAccess
   /** Admin of organisation B. */
   other: OrgAccess
   actor: { id: string; username: string }
@@ -49,10 +49,10 @@ export function integrationsContract(label: string, setup: () => Promise<Integra
     }
     const find = async (id: string) => (await rows()).find((r) => r.id === id)
 
-    it('builders and viewers can do nothing', async () => {
+    it('Users can do nothing', async () => {
       const row = await make()
       const p = w.portal.integrations
-      for (const ctx of [w.builder, w.viewer]) {
+      for (const ctx of [w.user]) {
         const results = [
           await p.list(ctx), await p.save(ctx, w.actor, input({ name: 'Nope' })), await p.save(ctx, w.actor, input({ id: row.id })),
           await p.remove(ctx, w.actor, row.id), await p.test(ctx, w.actor, row.id), await p.audit(ctx), await p.hosts.list(ctx),

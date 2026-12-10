@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   audit: [] as unknown[][],
   cookie: undefined as string | undefined,
   gate: null as null | Promise<void>,
+  legacyRole: 'user',
 }))
 
 vi.mock('@/lib/db', () => {
@@ -25,7 +26,7 @@ vi.mock('@/lib/db', () => {
     async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const text = strings.join('?').replace(/\s+/g, ' ').trim()
       state.sql.push(text)
-      const user = () => ({ id: ID, username: 'pat', email: 'pat@example.test', role: 'viewer', is_active: true, hashed_password: state.row.hash, ...(text.includes('token_version') ? { token_version: state.row.version } : {}) })
+      const user = () => ({ id: ID, username: 'pat', email: 'pat@example.test', role: state.legacyRole, is_active: true, hashed_password: state.row.hash, ...(text.includes('token_version') ? { token_version: state.row.version } : {}) })
       if (text.startsWith('INSERT INTO app_audit_log')) { state.audit.push(values); return [] }
       if (text.startsWith('SELECT set_config')) return []
       if (text.startsWith('SELECT u.is_platform_admin')) return [{ is_platform_admin: false }]
@@ -53,6 +54,7 @@ vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => (state.cooki
 vi.mock('@/lib/portal/pg/org', async (original) => ({ ...(await original<object>()), assertOrgCtx: () => {} }))
 vi.mock('@/lib/portal/org', () => ({ resolveAccess: async () => ({ portal: (await import('@/lib/portal/pg')).pgPortal }), resolveOrg: async () => null }))
 
+import { LEGACY_ROLE_VALUES } from './legacy-roles'
 import { AuthError, getCurrentUserById, invalidateUserCache, requireAuth } from '@/lib/auth'
 import { signToken, verifyToken } from '@/lib/jwt'
 import * as account from '@/lib/portal/pg/account'
@@ -94,7 +96,7 @@ const actions = () => state.audit.map((v) => v[2])
 
 beforeEach(() => {
   vi.stubEnv('JWT_SECRET', SECRET)
-  Object.assign(state, { row: { hash: FIRST_HASH, version: 0 }, sql: [], audit: [], cookie: undefined, gate: null })
+  Object.assign(state, { row: { hash: FIRST_HASH, version: 0 }, sql: [], audit: [], cookie: undefined, gate: null, legacyRole: 'user' })
   invalidateUserCache()
 })
 afterEach(() => vi.unstubAllEnvs())
@@ -116,6 +118,17 @@ describe.each([undefined, '', '0', 'true'])('SESSION_VERSION=%j is off', (value)
     expect(state.sql.length).toBeGreaterThan(5)
     expect(state.sql.join('\n')).not.toContain('token_version')
     expect(actions()).not.toContain('user.sessions_revoke')
+  })
+})
+
+describe('login never reads the legacy app_users.role', () => {
+  it.each([...LEGACY_ROLE_VALUES, 'something-else'])('a login whose legacy row says %s still signs in, and no SQL names the column', async (legacy) => {
+    state.legacyRole = legacy
+    const token = await login()
+    expect(await signedIn(token)).toBe(true)
+    const loginSql = state.sql.filter((s) => s.startsWith('SELECT id, username, email'))
+    expect(loginSql.length).toBeGreaterThan(1) // the login row and the session load
+    for (const text of loginSql) expect(text).not.toMatch(/\brole\b/)
   })
 })
 

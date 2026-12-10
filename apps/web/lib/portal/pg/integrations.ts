@@ -22,7 +22,7 @@ const gone: Result<never> = { ok: false, code: 'not_found', error: 'Not found' }
 const forbid: Result<never> = { ok: false, code: 'forbidden', error: 'Not allowed.' }
 const invalid = (error: string): Result<never> => ({ ok: false, code: 'invalid', error })
 
-/** Who may call anything here (builders and viewers: not_found) and whether the server is set up for it. */
+/** Who may call anything here (Users: not_found) and whether the server is set up for it. */
 function refusal(ctx: OrgCtx): Result<never> | null {
   assertOrgCtx(ctx)
   if (!ctx.capabilities.includes('integrations.manage')) return gone

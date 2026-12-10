@@ -8,8 +8,11 @@ import type { GrantRow, ContentNode, ContentOp, ContentResult, DashboardView, Or
 export interface PortalIdentity {
   id: string
   username: string
-  /** Legacy global role from app_users; M5 replaces it with per-organisation memberships. */
-  role: Role
+  /**
+   * MOCK PORTAL ONLY (dev and tests): 'user' makes the mock treat this person as a plain User of the first organisation;
+   * absent means the mock director. The pg portal ignores it: roles come from memberships, never from the login row.
+   */
+  mockRole?: Role
 }
 
 /** An organisation row for the director's Organisations screen. */

@@ -8,7 +8,7 @@ import path from 'node:path'
 test.use({ viewport: { width: 1366, height: 768 } })
 const TOL = 1
 
-const members = Array.from({ length: 24 }, (_, i) => ({ userId: `u-${i}`, username: `person.${i}.mock`, email: `p${i}@mock.invalid`, role: ['admin', 'builder', 'viewer'][i % 3], active: i % 5 !== 0, isPlatform: i === 0, grantsSummary: 'View: Fleet Operations', trackingFolders: i % 3 === 0 ? null : ['Mock Fleet North', 'Mock Fleet South'] }))
+const members = Array.from({ length: 24 }, (_, i) => ({ userId: `u-${i}`, username: `person.${i}.mock`, email: `p${i}@mock.invalid`, role: ['admin', 'user'][i % 2], active: i % 5 !== 0, isPlatform: i === 0, grantsSummary: 'View: Fleet Operations', trackingFolders: i % 3 === 0 ? null : ['Mock Fleet North', 'Mock Fleet South'] }))
 const sessions = Array.from({ length: 14 }, (_, i) => ({ id: `s${i}`, userId: 'u-1', device: `Browser ${i} on Linux`, ip: '10.0.0.x', startedAt: '2026-11-20T08:00:00Z', lastSeenAt: '2026-11-23T08:00:00Z', current: i === 0 }))
 const rows = Array.from({ length: 14 }, (_, i) => ({ usedBy: i, id: `r${i}`, name: `Source ${i}`, kind: 'postgres', host: 'db.mock-wr.internal', port: 5432, database: `db_${i}`, relations: ['reporting'], sslMode: 'verify-full', status: i % 4 === 0 ? 'failed' : 'ok', managed: i === 0, hasCredentials: i !== 0, keyId: i === 0 ? null : 'k1', rotatedAt: '2026-11-01T08:00:00Z', lastTest: { ok: i % 4 !== 0, at: '2026-11-23T07:00:00Z', message: 'x' } }))
 const hosts = Array.from({ length: 8 }, (_, i) => ({ id: `h${i}`, host: `host-${i}.mock.internal`, portMin: 5432, portMax: 5432 + i }))

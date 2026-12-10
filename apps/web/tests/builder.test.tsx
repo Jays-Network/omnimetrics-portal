@@ -16,8 +16,7 @@ vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect()
 const org = (slug: string, role: Role, isPlatform = false): OrgAccess => ({ org: { id: `mock-org-${slug}`, slug, name: slug, status: 'active' }, role, isPlatform, capabilities: capabilitiesFor(role, isPlatform) })
 const director = org('worldrisk', 'admin', true)
 const orgAdmin = org('worldrisk', 'admin')
-const builder = org('worldrisk', 'builder')
-const viewer = org('worldrisk', 'viewer')
+const user = org('worldrisk', 'user')
 
 beforeEach(() => { resetMockContent(); resetMockVersions() })
 
@@ -139,7 +138,7 @@ describe('undo and redo', () => {
 })
 
 describe('versions: append-only save and restore', () => {
-  const ctx = builder
+  const ctx = orgAdmin // the mock has no per-node grants: only Admins write versions
   const nodeId = 'wr-d3' // any id; the mock checks it is a dashboard of THIS org below
 
   it('appends instead of overwriting and restore appends a copy', () => {
@@ -178,7 +177,7 @@ describe('SQL terminal (R7, mock)', () => {
 
   it('is visible to the director only', () => {
     expect(canSeeTerminal(director.capabilities)).toBe(true)
-    for (const a of [orgAdmin, builder, viewer]) expect(canSeeTerminal(a.capabilities)).toBe(false)
+    for (const a of [orgAdmin, user]) expect(canSeeTerminal(a.capabilities)).toBe(false)
   })
 
   it('renders for the director with the R1 label and row cap, and runs canned rows', () => {
