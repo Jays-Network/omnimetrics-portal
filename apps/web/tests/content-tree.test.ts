@@ -39,8 +39,8 @@ describe('mock seeds', () => {
 
 describe('tree rules', () => {
   // applyOp holds the STRUCTURAL rules only. Whether a User may edit a given node (an edit grant on it or above it) is decided
-  // by the caller before applyOp runs: pg checkGrants, tested in tests/integration/access.itest.ts; the mock refuses every non-Admin
-  // write, tested in tests/portal-contract.test.ts. So here a User is a person whose grant has already been accepted.
+  // by the caller before applyOp runs: pg checkGrants, tested in tests/integration/access.itest.ts; the mock runs the same shared
+  // check (access-rule.ts), tested in tests/portal-contract.test.ts. So here a User is a person whose grant has already been accepted.
   it('lets only admins create top-level folders; a User with an edit grant works inside folders, never at the top level', () => {
     const nodes = wrSeed()
     expect(applyOp(nodes, admin, { op: 'create', kind: 'folder', parentId: null, name: 'Ops' }).ok).toBe(true)

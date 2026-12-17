@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
-import { ChevronRight, FolderInput, FolderOpen, Folder, FolderPlus, LayoutDashboard, Pencil, Plus, Trash2, Undo2 } from 'lucide-react'
+import { ChevronRight, FolderInput, FolderOpen, Folder, FolderPlus, LayoutDashboard, Pencil, Plus, Trash2, Undo2, UserCog, Users } from 'lucide-react'
 import type { ContentNode } from '@omnimetrics/types'
+import { AccessDrawer, type AccessTarget } from '@/components/access/access-panel'
 import { GlassPanel } from '@/components/fx/glass-panel'
+import { MOVE_NOTE, noAccessMessage } from '@/lib/portal/access-panel'
 import { cn } from '@/lib/utils'
 import type { TreeActor } from '@/lib/portal/tree'
 import { canChangeNode, childrenOf, createError, descendantIds, depthOf, isAdmin, moveError, pathOf, uniqueName } from '@/lib/portal/tree'
@@ -32,7 +34,10 @@ const rowDomId = (id: string) => `tree-item-${id}`
  * Every change is sent to the server, which re-checks permission and rules.
  */
 export function ContentTree() {
-  const { nodes, actor, run, basePath, orgSlug } = useWorkspace()
+  const { nodes, actor, run, basePath, orgSlug, orgName } = useWorkspace()
+  const manages = isAdmin(actor)
+  const [accessFor, setAccessFor] = useState<{ target: AccessTarget; title: string } | null>(null)
+  const openFolderAccess = (node: ContentNode) => setAccessFor({ target: { type: 'node', nodeId: node.id }, title: `Access: ${node.name}` })
   const router = useRouter()
   const params = useParams<{ nodeId?: string }>()
   const activeId = params.nodeId ?? null
@@ -276,6 +281,11 @@ export function ContentTree() {
         e.preventDefault()
         void remove(row.node.id)
         break
+      case 'a':
+      case 'A':
+        e.preventDefault()
+        if (manages && row.node.kind === 'folder') openFolderAccess(row.node)
+        break
       case 'm':
       case 'M':
         e.preventDefault()
@@ -310,6 +320,7 @@ export function ContentTree() {
   )
 
   return (
+    <>
     <GlassPanel tone={2} spotlight={false} sheen={false} className="flex max-h-[calc(100vh-8rem)] min-h-64 flex-col">
       <div className="flex items-center gap-0.5 border-b border-brand-border px-2 py-1.5" role="toolbar" aria-label="Tree actions">
         <span className="mr-auto px-1 font-display text-sm font-semibold">Dashboards</span>
@@ -319,13 +330,13 @@ export function ContentTree() {
         {tool('Move (M)', <FolderInput className="size-4" aria-hidden />, () => focusNode && setMoveFor(focusNode.id), focusNode ? (focusChangeable ? null : 'not allowed here') : 'select an item first')}
         {tool('Delete', <Trash2 className="size-4" aria-hidden />, () => focusNode && void remove(focusNode.id), focusNode ? (focusChangeable ? null : 'not allowed here') : 'select an item first')}
         {tool('Undo delete (Ctrl+Z)', <Undo2 className="size-4" aria-hidden />, () => void undo(), undoStack.length ? null : 'nothing to undo')}
+        {manages ? tool('Access for the whole account', <Users className="size-4" aria-hidden />, () => setAccessFor({ target: { type: 'account' }, title: `Access for the whole account: ${orgName}` }), null) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {rows.length === 0 ? (
           <p className="px-2 py-6 text-center text-sm text-brand-text-muted">
-            Nothing here yet.{' '}
-            {folderBlocked ? 'Ask an admin to create a top-level folder.' : 'Use the New folder button to start.'}
+            {noAccessMessage(actor, nodes, orgName) ?? `Nothing here yet. ${folderBlocked ? 'Ask an admin to create a top-level folder.' : 'Use the New folder button to start.'}`}
           </p>
         ) : (
           <DndContext sensors={sensors} onDragStart={(e) => setDragId(String(e.active.id))} onDragCancel={() => setDragId(null)} onDragEnd={onDragEnd}>
@@ -393,6 +404,23 @@ export function ContentTree() {
                   ) : (
                     <span className="min-w-0 flex-1 truncate">{node.name}</span>
                   )}
+                  {manages && isFolder && !renaming ? (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`Access to ${node.name}`}
+                      title="Access (A)"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        openFolderAccess(node)
+                      }}
+                      className="shrink-0 rounded p-0.5 text-brand-text-muted opacity-0 hover:text-brand-text focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-accent group-hover:opacity-100 group-focus-visible:opacity-100"
+                    >
+                      <UserCog className="size-3.5" aria-hidden />
+                    </button>
+                  ) : null}
                 </li>
                 )}
                 </DndItem>
@@ -420,10 +448,12 @@ export function ContentTree() {
             ) : null}
           </p>
         ) : (
-          <p className="text-brand-text-muted">Arrows to move, F2 rename, M move, Delete, Ctrl+Z undo.</p>
+          <p className="text-brand-text-muted">Arrows to move, F2 rename, M move, Delete, Ctrl+Z undo{manages ? ', A folder access' : ''}.</p>
         )}
       </div>
     </GlassPanel>
+    {accessFor ? <AccessDrawer orgSlug={orgSlug} target={accessFor.target} title={accessFor.title} onClose={() => setAccessFor(null)} /> : null}
+    </>
   )
 }
 
@@ -450,6 +480,7 @@ function MovePicker({ nodes, actor, id, onPick, onClose }: { nodes: ContentNode[
           Cancel (Esc)
         </button>
       </div>
+      <p className="mb-1 px-1 text-xs text-brand-text-muted">{MOVE_NOTE}</p>
       <ul
         className="max-h-48 overflow-y-auto"
         onKeyDown={(e) => {

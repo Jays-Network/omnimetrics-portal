@@ -4,8 +4,10 @@ import { applyOp, pathOf, toClient, type StoredNode } from '../tree'
 import { mockStore, setMockStore } from './content'
 import { buildDashboardView } from './dashboard'
 import { mockVersions, saveMockVersion } from './versions'
-import { canManageGrants, storeGrants, storedGrants } from './grants'
-import { grantsFor } from './dashboard'
+import { mockGrants } from './grants'
+import { mockAccess, mockMembers, mockTree, writeMockChanges } from './access'
+import { atLeast, checkGrants, isOrgAdmin, visibleNodes } from '../access-rule'
+import { ADMINS_ONLY, grantRows, planTarget, wantedFromRows } from '../grant-logic'
 import { canEditDashboard } from '@/lib/builder/settings'
 import { normalizeSpec, type DashVersion } from '@/lib/builder/model'
 
@@ -48,18 +50,20 @@ function accessFor(who: PortalIdentity): OrgAccess[] {
   ]
 }
 
-/** The mock has no per-node grants, so only Admins and the director edit (a real User needs an edit grant: pg only). */
-function requireEdit(ctx: OrgAccess) {
-  if (!isMockAdmin(ctx)) throw new Error('forbidden')
-}
-const isMockAdmin = (ctx: Pick<OrgAccess, 'role' | 'isPlatform'>) => ctx.isPlatform || ctx.role === 'admin'
-
 /** A read-only dashboard refuses Users even if they call the API directly; admins and the director can still change it. */
 function requireEditable(ctx: OrgAccess, list: DashVersion[]) {
   if (!canEditDashboard(ctx, normalizeSpec(list[list.length - 1]!.spec).settings)) throw new Error('forbidden')
 }
 
-const isDashboard = (ctx: OrgAccess, nodeId: string) => toClient(mockStore(ctx)).some((n) => n.id === nodeId && n.kind === 'dashboard')
+/** A live dashboard of this organisation that this person may see. */
+const dashboardIn = (ctx: OrgAccess, nodeId: string) => visibleNodes(mockTree(ctx)).find((n) => n.id === nodeId && n.kind === 'dashboard')
+
+const rowsFor = (ctx: OrgAccess, nodeId: string) => grantRows(ctx.org.name, toClient(mockStore(ctx)), nodeId, mockMembers(ctx), mockGrants(ctx))
+
+/** Edit comes from being an Admin, or from an edit grant on the node or above it (pg requireEditable). */
+function requireEdit(ctx: OrgAccess, nodeId: string) {
+  if (!atLeast(mockTree(ctx), nodeId, 'edit')) throw new Error('forbidden')
+}
 
 function requireView(ctx: OrgAccess) {
   if (!ctx.capabilities.includes('dashboards.view')) throw new Error('forbidden')
@@ -75,6 +79,7 @@ export const mockPortal: Portal = {
       return orgSummaries()
     },
   },
+  access: mockAccess,
   integrations: admin.integrations,
   organisations: admin.organisations,
   users: admin.users,
@@ -85,49 +90,58 @@ export const mockPortal: Portal = {
   content: {
     async tree(ctx) {
       requireView(ctx)
-      return toClient(mockStore(ctx))
+      return visibleNodes(mockTree(ctx), ctx)
     },
     async apply(ctx, op) {
       requireView(ctx)
-      // No per-node grants in the mock: every write is Admin-only (the pg portal checks Admin or an edit grant per node).
-      if (!isMockAdmin(ctx)) return { ok: false, code: 'forbidden', error: 'You do not have permission to edit dashboards here.' }
+      const denied = checkGrants(mockTree(ctx), ctx, op)
+      if (denied) return denied
       const out: { stored?: StoredNode[] } = {}
       const result = applyOp(mockStore(ctx), ctx, op, out)
-      if (result.ok && out.stored) setMockStore(ctx, out.stored)
-      return result
+      if (!result.ok || !out.stored) return result
+      setMockStore(ctx, out.stored)
+      return { ...result, nodes: visibleNodes(mockTree(ctx), ctx) }
     },
   },
   dashboards: {
     async get(ctx, nodeId) {
       requireView(ctx)
-      const nodes = toClient(mockStore(ctx))
-      const node = nodes.find((n) => n.id === nodeId)
-      if (!node || node.kind !== 'dashboard') return null
+      const node = dashboardIn(ctx, nodeId)
+      if (!node) return null
+      const t = mockTree(ctx)
       const versions = mockVersions(ctx, nodeId)
-      return buildDashboardView(ctx, node, pathOf(nodes, nodeId), versions[versions.length - 1]!.spec)
+      return buildDashboardView(ctx, node, pathOf(visibleNodes(t), nodeId), versions[versions.length - 1]!.spec, t.level.get(nodeId)!, rowsFor(ctx, nodeId))
     },
     async versions(ctx, nodeId) {
-      requireEdit(ctx)
-      if (!isDashboard(ctx, nodeId)) return null
+      requireView(ctx)
+      if (!dashboardIn(ctx, nodeId)) return null
+      requireEdit(ctx, nodeId)
       const list = mockVersions(ctx, nodeId)
       requireEditable(ctx, list)
       return list
     },
     async grants(ctx, nodeId) {
-      requireEdit(ctx)
-      const node = toClient(mockStore(ctx)).find((n) => n.id === nodeId && n.kind === 'dashboard')
-      return node ? (storedGrants(ctx, nodeId) ?? grantsFor(node, ctx.org.name)) : null
-    },
-    async setGrants(ctx, nodeId, rows) {
       requireView(ctx)
-      if (!canManageGrants(ctx)) return { ok: false, code: 'forbidden', error: 'Only an organisation admin changes who has access.' }
-      if (!isDashboard(ctx, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
-      storeGrants(ctx, nodeId, rows)
-      return { ok: true, grants: rows }
+      if (!dashboardIn(ctx, nodeId)) return null
+      requireEdit(ctx, nodeId)
+      return rowsFor(ctx, nodeId)
+    },
+    async setGrants(ctx, nodeId, rows, actor) {
+      requireView(ctx)
+      if (!isOrgAdmin(ctx)) return { ok: false, code: 'forbidden', error: ADMINS_ONLY }
+      if (!dashboardIn(ctx, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
+      const members = mockMembers(ctx)
+      const wanted = wantedFromRows(rowsFor(ctx, nodeId), rows, members)
+      if (!wanted.ok) return wanted
+      const plan = planTarget(nodeId, members, mockGrants(ctx), wanted.wanted)
+      if (!plan.ok) return plan
+      writeMockChanges(ctx, actor, plan.changes)
+      return { ok: true, grants: rowsFor(ctx, nodeId) }
     },
     async saveVersion(ctx, nodeId, input, author) {
-      requireEdit(ctx)
-      if (!isDashboard(ctx, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
+      requireView(ctx)
+      if (!dashboardIn(ctx, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
+      requireEdit(ctx, nodeId)
       requireEditable(ctx, mockVersions(ctx, nodeId))
       return saveMockVersion(ctx, nodeId, input, author)
     },

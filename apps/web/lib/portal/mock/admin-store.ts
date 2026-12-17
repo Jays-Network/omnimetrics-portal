@@ -8,7 +8,7 @@ import type { SourceColumn } from '@/lib/datasets/model'
 // Obviously fake names. The credentials vault is private to this module's service and never read by a response builder.
 export interface MOrg { id: string; slug: string; name: string; status: 'active' | 'suspended' | 'archived'; dashboards: number }
 export interface MUser { id: string; username: string; email: string; isPlatform: boolean }
-export interface MMember { userId: string; orgId: string; role: Role; active: boolean; folders: string[] | null; grants: string }
+export interface MMember { userId: string; orgId: string; role: Role; active: boolean; folders: string[] | null }
 
 /** A mock dataset: the stored rows exactly as pg keeps them (datasets/logic.ts is shared), plus the three timestamps. */
 export interface MDataset { ds: StoredDataset; fields: StoredField[]; syncedAt: string | null; createdAt: string; updatedAt: string }
@@ -38,6 +38,9 @@ export const FOLDERS: Record<string, string[]> = {
   adars: ['Mock Rail Line 1', 'Mock Rail Line 2', 'Mock Terminal'],
 }
 
+/** The mock member the preview acts as. Starts with no grants. */
+export const MOCK_YOU = 'u-you'
+
 const iso = (m: number) => new Date(Date.UTC(2026, 10, 23, 8, 0) - m * 60_000).toISOString()
 
 export const LOCAL_ROW: Omit<IntegrationRow, 'lastTest'> = {
@@ -57,15 +60,19 @@ function seed(): AdminDB {
     { id: 'u-lee', username: 'lee.mock', email: 'lee@mock.invalid', isPlatform: false },
     { id: 'u-ana', username: 'ana.mock', email: 'ana@mock.invalid', isPlatform: false },
     { id: 'u-tom', username: 'tom.mock', email: 'tom@mock.invalid', isPlatform: false },
+    // The preview identity: "Preview as user" and a mock User sign-in act as this member (mock/access.ts).
+    { id: MOCK_YOU, username: 'you', email: 'you@mock.invalid', isPlatform: false },
   ]
   const wr = 'mock-org-worldrisk', ad = 'mock-org-adars'
   const members: MMember[] = [
-    { userId: 'u-maria', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North'], grants: 'View: Fleet Operations' },
-    { userId: 'u-sam', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North', 'Mock Cross-border'], grants: 'Edit: Fleet Operations' },
-    { userId: 'u-lee', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet South'], grants: 'View: Safety and Compliance' },
-    { userId: 'u-maria', orgId: ad, role: 'admin', active: true, folders: null, grants: 'Everything in this organisation' },
-    { userId: 'u-ana', orgId: ad, role: 'user', active: true, folders: ['Mock Rail Line 1'], grants: 'Edit: Rail Operations' },
-    { userId: 'u-tom', orgId: ad, role: 'user', active: false, folders: ['Mock Terminal'], grants: 'View: Rail Operations' },
+    { userId: 'u-maria', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North'] },
+    { userId: 'u-sam', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet North', 'Mock Cross-border'] },
+    { userId: 'u-lee', orgId: wr, role: 'user', active: true, folders: ['Mock Fleet South'] },
+    { userId: MOCK_YOU, orgId: wr, role: 'user', active: true, folders: [] },
+    { userId: 'u-maria', orgId: ad, role: 'admin', active: true, folders: null },
+    { userId: 'u-ana', orgId: ad, role: 'user', active: true, folders: ['Mock Rail Line 1'] },
+    { userId: 'u-tom', orgId: ad, role: 'user', active: false, folders: ['Mock Terminal'] },
+    { userId: MOCK_YOU, orgId: ad, role: 'user', active: true, folders: [] },
   ]
   const hosts: AllowedHost[] = [
     { id: 'h1', host: 'localhost', portMin: 5432, portMax: 5432 },

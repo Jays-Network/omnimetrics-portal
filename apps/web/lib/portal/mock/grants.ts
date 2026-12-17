@@ -1,23 +1,41 @@
-import type { GrantRow, OrgAccess } from '@omnimetrics/types'
-import { z } from 'zod'
+import type { OrgAccess } from '@omnimetrics/types'
+import type { Change, StoredGrant } from '../grant-logic'
+import { seedFor } from './seed'
 
-// MOCK grants store (M3.3): in memory, per organisation AND dashboard. Real grants arrive in M5 with the
-// database; until then edits live only in this process and vanish on restart.
-export const GrantRowSchema = z.object({
-  principal: z.string().trim().min(1).max(128), // pg role rows carry the organisation name (up to 120)
-  kind: z.enum(['role', 'user', 'group']),
-  access: z.enum(['view', 'edit']),
-  via: z.string().max(60).default('Direct grant'),
-}).strict()
-export const GrantsSchema = z.array(GrantRowSchema).max(100)
+// MOCK grants store: in memory, per organisation, the same rows app_grants would hold. Vanishes on restart.
+export { GrantRowSchema, GrantsSchema } from '../grant-logic'
+export { isOrgAdmin as canManageGrants } from '../access-rule' // only org admins and the director change grants
 
-const g = globalThis as unknown as { __omniMockGrants?: Map<string, GrantRow[]> }
-const store = () => (g.__omniMockGrants ??= new Map())
-const key = (c: Pick<OrgAccess, 'org'>, nodeId: string) => `${c.org.id}:${nodeId}`
+/** Demo grants, by folder name so they follow the seed tree. "you" (the preview identity) deliberately has none. */
+const SEED: Record<string, [userId: string, folder: string, access: 'view' | 'edit'][]> = {
+  worldrisk: [['u-sam', 'Fleet Operations', 'edit'], ['u-maria', 'Fleet Operations', 'view'], ['u-lee', 'Safety and Compliance', 'view']],
+  adars: [['u-ana', 'Asset Registry', 'edit'], ['u-tom', 'Asset Registry', 'view']],
+}
 
-export const storedGrants = (c: Pick<OrgAccess, 'org'>, nodeId: string): GrantRow[] | undefined => store().get(key(c, nodeId))
-export const storeGrants = (c: Pick<OrgAccess, 'org'>, nodeId: string, rows: GrantRow[]) => void store().set(key(c, nodeId), rows)
-export const resetMockGrants = () => { g.__omniMockGrants = new Map() }
+function seed(slug: string): StoredGrant[] {
+  const nodes = seedFor(slug)
+  return (SEED[slug] ?? []).map(([userId, folder, access]) => ({ userId, access, nodeId: nodes.find((n) => n.parentId === null && n.name === folder)!.id }))
+}
 
-/** Only org admins and the director change grants. */
-export const canManageGrants = (a: Pick<OrgAccess, 'role' | 'isPlatform'>) => a.isPlatform || a.role === 'admin'
+const g = globalThis as unknown as { __omniMockGrants?: Map<string, StoredGrant[]> }
+
+export function mockGrants(c: Pick<OrgAccess, 'org'>): StoredGrant[] {
+  const map = (g.__omniMockGrants ??= new Map())
+  let rows = map.get(c.org.id)
+  if (!rows) {
+    rows = seed(c.org.slug)
+    map.set(c.org.id, rows)
+  }
+  return rows
+}
+
+export function writeMockGrants(c: Pick<OrgAccess, 'org'>, changes: readonly Change[]): void {
+  let rows = mockGrants(c)
+  for (const x of changes) {
+    rows = rows.filter((r) => r.userId !== x.userId || r.nodeId !== x.nodeId)
+    if (x.to) rows.push({ userId: x.userId, nodeId: x.nodeId, access: x.to })
+  }
+  g.__omniMockGrants!.set(c.org.id, rows)
+}
+
+export const resetMockGrants = () => { g.__omniMockGrants = undefined }

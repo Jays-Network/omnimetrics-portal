@@ -9,6 +9,7 @@ import { ContentTree } from './content-tree'
 
 interface WorkspaceValue {
   orgSlug: string
+  orgName: string
   basePath: string
   nodes: ContentNode[]
   actor: TreeActor
@@ -29,7 +30,7 @@ export function useWorkspace(): WorkspaceValue {
  * seeded by the server layout and then owned here; every change goes through
  * the content route handler, which enforces organisation scope and rules.
  */
-export function Workspace({ orgSlug, initialNodes, actor, children }: { orgSlug: string; initialNodes: ContentNode[]; actor: TreeActor; children: ReactNode }) {
+export function Workspace({ orgSlug, orgName, initialNodes, actor, children }: { orgSlug: string; orgName: string; initialNodes: ContentNode[]; actor: TreeActor; children: ReactNode }) {
   const router = useRouter()
   const [nodes, setNodes] = useState(initialNodes)
 
@@ -56,7 +57,7 @@ export function Workspace({ orgSlug, initialNodes, actor, children }: { orgSlug:
     [orgSlug, router],
   )
 
-  const value = useMemo<WorkspaceValue>(() => ({ orgSlug, basePath: `${orgBase(orgSlug)}/dashboards`, nodes, actor, run }), [orgSlug, nodes, actor, run])
+  const value = useMemo<WorkspaceValue>(() => ({ orgSlug, orgName, basePath: `${orgBase(orgSlug)}/dashboards`, nodes, actor, run }), [orgSlug, orgName, nodes, actor, run])
 
   return (
     <Ctx.Provider value={value}>

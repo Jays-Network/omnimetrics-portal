@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Network, UserPlus } from 'lucide-react'
 import type { Role } from '@omnimetrics/types'
 import type { MemberRow, Membership } from '@/lib/admin/types'
@@ -63,10 +64,11 @@ export function UsersView({ orgSlug, orgName, isDirector }: { orgSlug: string; o
                 <label className="inline-flex items-center gap-1.5 text-xs"><input type="checkbox" role="switch" checked={m.active} disabled={busy} onChange={(e) => void patch(m.userId, { active: e.target.checked }, `${m.username} ${e.target.checked ? 'activated' : 'deactivated'}.`)} className="size-4 accent-[var(--color-brand-accent)]" /> {m.active ? 'Active' : 'Inactive'}</label>
               )}
             </td>
-            <td className="px-3 py-2 text-xs">{m.grantsSummary}</td>
+            <td className="px-3 py-2 text-xs">{m.isPlatform || m.role === 'admin' ? 'Admin: everything' : m.grantsSummary}</td>
             <td className="px-3 py-2 text-xs">{m.trackingFolders === null ? 'All folders' : m.trackingFolders.length === 0 ? <span className="text-brand-text-muted">None</span> : m.trackingFolders.join(', ')}</td>
             <td className="px-3 py-2">
               <div className="flex flex-wrap gap-1.5">
+                {m.isPlatform || m.role === 'admin' ? null : <Link className={btnCls} href={`/dashboard/o/${encodeURIComponent(orgSlug)}/admin/users/${encodeURIComponent(m.userId)}`} aria-label={`Access of ${m.username}`}>Access</Link>}
                 {m.isPlatform || m.role === 'admin' ? null : <button type="button" className={btnCls} onClick={() => { setScope(m); setPicked(m.trackingFolders ?? []) }}>Scope</button>}
                 {isDirector && !m.isPlatform ? <button type="button" className={btnCls} onClick={() => void showAcross(m)} aria-label={`Memberships of ${m.username} across organisations`}><Network className="size-3.5" aria-hidden /> Orgs</button> : null}
                 {m.isPlatform ? <span className="text-xs text-brand-text-muted">Cannot be edited</span> : null}

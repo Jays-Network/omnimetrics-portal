@@ -1,7 +1,8 @@
 import type { ContentNode, ContentOp, ContentResult } from '@omnimetrics/types'
 import { emptyDash } from '@/lib/builder/model'
-import { applyOp, descendantIds, toClient, type StoredNode } from '../tree'
-import { atLeast, isOrgAdmin, loadTree, requireView, visibleNodes, type LoadedTree } from './access'
+import { checkGrants } from '../access-rule'
+import { applyOp, type StoredNode } from '../tree'
+import { loadTree, requireView, visibleNodes } from './access'
 import { withOrg } from './context'
 import { contentErrorFrom } from './errors'
 import type { OrgCtx } from './org'
@@ -37,44 +38,6 @@ export async function apply(ctx: OrgCtx, op: ContentOp): Promise<ContentResult> 
     const mapped = contentErrorFrom(error, op)
     if (mapped) return mapped
     throw error
-  }
-}
-
-/**
- * Grant checks on top of the shared rules. An item the user cannot see is reported exactly like one that
- * does not exist (the same text applyOp uses). Returns null when applyOp may decide.
- */
-function checkGrants(t: LoadedTree, ctx: OrgCtx, op: ContentOp): ContentResult | null {
-  const missing = (error: string): ContentResult => ({ ok: false, code: 'not_found', error })
-  const forbidden = (error: string): ContentResult => ({ ok: false, code: 'forbidden', error })
-  // Edit comes from being an Admin, or from an edit grant on the node (and what is below it): nothing else.
-  const needsGrant = !isOrgAdmin(ctx)
-  const canEdit = (id: string) => atLeast(t, id, 'edit')
-
-  switch (op.op) {
-    case 'create':
-      if (op.parentId === null) return null // applyOp: only an Admin creates top-level folders
-      if (!t.visible.has(op.parentId)) return missing('That folder no longer exists.')
-      return needsGrant && !canEdit(op.parentId) ? forbidden('You do not have permission to edit dashboards here.') : null
-    case 'rename':
-      if (!t.visible.has(op.id)) return missing('That item no longer exists.')
-      return needsGrant && !canEdit(op.id) ? forbidden('You do not have permission to rename this item.') : null
-    case 'move':
-      if (!t.visible.has(op.id)) return missing('That item no longer exists.')
-      if (op.parentId !== null && !t.visible.has(op.parentId)) return { ok: false, code: 'invalid', error: 'Target folder not found.' }
-      return needsGrant && (!canEdit(op.id) || (op.parentId !== null && !canEdit(op.parentId))) ? forbidden('You do not have permission to move this item.') : null
-    case 'delete': {
-      if (!t.visible.has(op.id)) return missing('That item no longer exists.')
-      // Deleting a folder takes its contents with it, so a narrower grant further down blocks the delete.
-      const all = [op.id, ...descendantIds(toClient(t.stored), op.id)]
-      return needsGrant && !all.every(canEdit) ? forbidden('You do not have permission to delete this item.') : null
-    }
-    case 'restore': {
-      const root = t.stored.find((n) => op.batchId.startsWith(`${n.id}~`) && n.deletedBatch === op.batchId)
-      if (!root) return null // applyOp: "Nothing to restore."
-      if (!t.level.has(root.id)) return missing('Nothing to restore.')
-      return needsGrant && !canEdit(root.id) ? forbidden('You do not have permission to restore this item.') : null
-    }
   }
 }
 

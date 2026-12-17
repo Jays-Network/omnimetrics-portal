@@ -1,23 +1,23 @@
 import type { ContentNode, DashboardView, GrantAccess, GrantRow } from '@omnimetrics/types'
 import { appendVersion, emptyDash, normalizeSpec, parseSpec, restoreVersion, type DashSpec, type DashVersion } from '@/lib/builder/model'
 import { canEditDashboard } from '@/lib/builder/settings'
-import { canManageGrants } from '../mock/grants'
 import type { SaveInput, SaveResult } from '../mock/versions'
-import { pathOf } from '../tree'
-import { RANK, atLeast, isOrgAdmin, loadTree, requireView, visibleNodes, type LoadedTree } from './access'
+import type { Actor } from '../mock/admin' // type only
+import { ADMINS_ONLY, grantRows, planTarget, wantedFromRows } from '../grant-logic'
+import { pathOf, toClient } from '../tree'
+import { atLeast, isOrgAdmin, loadTree, requireView, visibleNodes, type LoadedTree } from './access'
 import { withOrg } from './context'
+import { lockGrants, readGrants, readMembers, writeChanges } from './grant-store'
 import type { OrgCtx } from './org'
 import { isUuid, type Tx } from './tx'
 
 type SetGrantsResult = { ok: true; grants: GrantRow[] } | { ok: false; code: 'forbidden' | 'not_found' | 'invalid'; error: string }
 
-const DIRECT = 'Direct grant'
-
 /** A live dashboard of this organisation that the user may see. */
 const dashboardIn = (t: LoadedTree, nodeId: string): ContentNode | undefined =>
   visibleNodes(t).find((n) => n.id === nodeId && n.kind === 'dashboard')
 
-/** Row lock on the node: version numbers and grant replacements are serialised per dashboard. */
+/** Row lock on the node: version numbers are serialised per dashboard. */
 async function lockNode(tx: Tx, ctx: OrgCtx, nodeId: string): Promise<void> {
   if (isUuid(nodeId)) await tx`SELECT id FROM app_content_nodes WHERE org_id = ${ctx.org.id} AND id = ${nodeId} FOR UPDATE`
 }
@@ -41,30 +41,9 @@ function requireEditable(t: LoadedTree, ctx: OrgCtx, nodeId: string, list: DashV
   if (!atLeast(t, nodeId, 'edit') || !canEditDashboard(ctx, latestSpec(list).settings)) throw new Error('forbidden')
 }
 
-/**
- * The admins' implicit access, plus one row per user holding a grant that applies here: their nearest one
- * (this dashboard, then folders upwards, then organisation-wide). Only "Direct grant" rows are editable.
- */
-async function grantRows(tx: Tx, ctx: OrgCtx, t: LoadedTree, nodeId: string): Promise<GrantRow[]> {
-  const chain = pathOf(t.stored, nodeId).map((n) => n.id).reverse()
-  const rows = await tx<{ node_id: string | null; access: GrantAccess; username: string }[]>`
-    SELECT g.node_id, g.access, u.username
-      FROM app_grants g
-      JOIN app_users u ON u.id = g.user_id
-     WHERE g.org_id = ${ctx.org.id}`
-  const distance = (id: string | null) => (id === null ? chain.length : chain.indexOf(id))
-  const nearest = new Map<string, { d: number; access: GrantAccess }>()
-  for (const r of rows) {
-    const d = distance(r.node_id)
-    const seen = nearest.get(r.username)
-    if (d >= 0 && (!seen || d < seen.d)) nearest.set(r.username, { d, access: r.access })
-  }
-  const out: GrantRow[] = [{ principal: `${ctx.org.name} admins`, kind: 'role', access: 'edit', via: 'Organisation role' }]
-  for (const [principal, g] of nearest) {
-    out.push({ principal, kind: 'user', access: g.access, via: g.d === 0 ? DIRECT : g.d === chain.length ? 'Organisation grant' : 'Folder grant' })
-  }
-  return out.sort((a, b) => RANK[b.access] - RANK[a.access] || a.principal.localeCompare(b.principal))
-}
+/** The admins' implicit access, plus each User's nearest grant (this dashboard, folders upwards, account-wide). */
+const rowsFor = async (tx: Tx, ctx: OrgCtx, t: LoadedTree, nodeId: string): Promise<GrantRow[]> =>
+  grantRows(ctx.org.name, toClient(t.stored), nodeId, await readMembers(tx, ctx), await readGrants(tx, ctx))
 
 /** A dashboard of this organisation, or null (unknown, foreign, deleted or not granted: all the same). */
 export async function get(ctx: OrgCtx, nodeId: string): Promise<DashboardView | null> {
@@ -82,7 +61,7 @@ export async function get(ctx: OrgCtx, nodeId: string): Promise<DashboardView | 
       node,
       path: pathOf(visibleNodes(t), nodeId),
       spec,
-      grants: yourAccess === 'view' ? [] : await grantRows(tx, ctx, t, nodeId),
+      grants: yourAccess === 'view' ? [] : await rowsFor(tx, ctx, t, nodeId),
       yourAccess,
     }
   })
@@ -140,48 +119,27 @@ export async function grants(ctx: OrgCtx, nodeId: string): Promise<GrantRow[] | 
     const t = await loadTree(tx, ctx)
     if (!dashboardIn(t, nodeId)) return null
     if (!atLeast(t, nodeId, 'edit')) throw new Error('forbidden')
-    return grantRows(tx, ctx, t, nodeId)
+    return rowsFor(tx, ctx, t, nodeId)
   })
 }
 
 /**
- * Replaces the DIRECT grants of one dashboard. Inherited and role rows may be sent back unchanged (the UI
- * sends the whole list) and are ignored; changing one is refused. Principals are usernames of members of
- * this organisation; any other name gets the same answer, whether or not such a user exists elsewhere.
+ * The older username-based form of ./grants setNode, for one dashboard: replaces its DIRECT grants. Same checks,
+ * same lock, same audit rows.
  */
-export async function setGrants(ctx: OrgCtx, nodeId: string, rows: GrantRow[]): Promise<SetGrantsResult> {
+export async function setGrants(ctx: OrgCtx, nodeId: string, rows: GrantRow[], actor?: Actor): Promise<SetGrantsResult> {
   requireView(ctx)
-  if (!canManageGrants(ctx)) return { ok: false, code: 'forbidden', error: 'Only an organisation admin changes who has access.' }
-  const invalid = (error: string): SetGrantsResult => ({ ok: false, code: 'invalid', error })
+  if (!isOrgAdmin(ctx)) return { ok: false, code: 'forbidden', error: ADMINS_ONLY }
   return withOrg(ctx, async (tx): Promise<SetGrantsResult> => {
-    await lockNode(tx, ctx, nodeId)
+    await lockGrants(tx, ctx)
     const t = await loadTree(tx, ctx)
     if (!dashboardIn(t, nodeId)) return { ok: false, code: 'not_found', error: 'Not found' }
-
-    const derived = (await grantRows(tx, ctx, t, nodeId)).filter((r) => r.via !== DIRECT)
-    const isDirect = (r: GrantRow) => r.kind === 'user' && r.via === DIRECT
-    const unchanged = (r: GrantRow) => derived.some((d) => d.principal === r.principal && d.kind === r.kind && d.access === r.access && d.via === r.via)
-    if (rows.some((r) => !isDirect(r) && !unchanged(r))) return invalid('Only direct user grants can be added or changed here.')
-
-    const direct = rows.filter(isDirect)
-    const names = direct.map((r) => r.principal)
-    if (new Set(names).size !== names.length) return invalid('Each person can be listed only once.')
-    const members = names.length
-      ? await tx<{ user_id: string; username: string }[]>`
-          SELECT m.user_id, u.username
-            FROM app_memberships m
-            JOIN app_users u ON u.id = m.user_id
-           WHERE m.org_id = ${ctx.org.id} AND u.username IN ${tx(names)}`
-      : []
-    const idOf = new Map(members.map((m) => [m.username, m.user_id]))
-    if (names.some((n) => !idOf.has(n))) return invalid('Every grant must name a member of this organisation.')
-
-    await tx`DELETE FROM app_grants WHERE org_id = ${ctx.org.id} AND node_id = ${nodeId}`
-    for (const r of direct) {
-      await tx`
-        INSERT INTO app_grants (org_id, user_id, node_id, access, created_by)
-        VALUES (${ctx.org.id}, ${idOf.get(r.principal)!}, ${nodeId}, ${r.access}, ${ctx.userId})`
-    }
-    return { ok: true, grants: await grantRows(tx, ctx, await loadTree(tx, ctx), nodeId) }
+    const members = await readMembers(tx, ctx)
+    const wanted = wantedFromRows(await rowsFor(tx, ctx, t, nodeId), rows, members)
+    if (!wanted.ok) return wanted
+    const plan = planTarget(nodeId, members, await readGrants(tx, ctx), wanted.wanted)
+    if (!plan.ok) return plan
+    await writeChanges(tx, ctx, plan.changes, actor?.ip)
+    return { ok: true, grants: await rowsFor(tx, ctx, t, nodeId) }
   })
 }

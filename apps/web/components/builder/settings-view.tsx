@@ -1,10 +1,10 @@
 'use client'
 
-import { usePortalMode } from '@/components/admin/portal-mode'
+import { AccessPanel } from '@/components/access/access-panel'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Plus, Trash2, Undo2 } from 'lucide-react'
-import type { ContentNode, GrantAccess, GrantRow } from '@omnimetrics/types'
+import type { ContentNode } from '@omnimetrics/types'
 import { parseSpec, type DashSpec, type DashVersion } from '@/lib/builder/model'
 import { MOCK_FIELDS, fieldById } from '@/lib/builder/fields'
 import { useCatalogue } from './catalogue-context'
@@ -12,6 +12,7 @@ import {
   DEFAULT_REFRESH_LIST, DashSettingsSchema, LinkSchema, MIN_REFRESH_S, VariableSchema, WEEK_START_LABEL, resolveTimezone, variableSchemaWith,
   type DashLink, type DashSettings, type Variable,
 } from '@/lib/builder/settings'
+import { MOVE_NOTE } from '@/lib/portal/access-panel'
 import { cn } from '@/lib/utils'
 import { VersionsPane } from './versions-pane'
 
@@ -133,7 +134,7 @@ export function SettingsView(p: SettingsViewProps) {
           {tab === 'variables' ? <VariablesTab s={s} tryApply={tryApply} /> : null}
           {tab === 'links' ? <LinksTab s={s} tryApply={tryApply} orgSlug={p.orgSlug} nodeId={p.nodeId} /> : null}
           {tab === 'versions' ? <VersionsPane versions={p.versions} note={p.note} onNote={p.onNote} busy={p.busy} onRestore={p.onRestore} /> : null}
-          {tab === 'permissions' ? <PermissionsTab orgSlug={p.orgSlug} nodeId={p.nodeId} isAdmin={p.isAdmin} /> : null}
+          {tab === 'permissions' ? <PermissionsTab orgSlug={p.orgSlug} nodeId={p.nodeId} /> : null}
           {tab === 'json' ? <JsonTab dash={p.dash} isAdmin={p.isAdmin} onReplace={p.onReplace} /> : null}
           {tab === 'annotations' ? (
             <section aria-label="Annotations">
@@ -207,7 +208,7 @@ function GeneralTab(p: SettingsViewProps & TabProps) {
         <textarea value={p.s.general.description} maxLength={500} rows={3} onChange={(e) => p.setS((x) => ({ ...x, general: { ...x.general, description: e.target.value } }), 'set:desc')} className={cn(input, 'h-auto py-1.5')} />
       </Field>
       <CommitField id="set-tags" label="Tags" value={p.s.general.tags.join(', ')} hint="Comma separated, up to 20." onCommit={(v) => p.tryApply({ ...p.s, general: { ...p.s.general, tags: v.split(',').map((t) => t.trim()).filter(Boolean) } })} />
-      <Field label="Folder" hint="Moves this dashboard inside your organisation's tree.">
+      <Field label="Folder" hint={`Moves this dashboard inside your organisation's tree. ${MOVE_NOTE}`}>
         <select aria-label="Folder" value={me?.parentId ?? ''} disabled={!nodes} onChange={(e) => void move(e.target.value)} className={input}>
           {folders.map((f) => <option key={f.id} value={f.id}>{label(f)}</option>)}
         </select>
@@ -447,43 +448,10 @@ function LinksTab({ s, tryApply, orgSlug, nodeId }: Pick<TabProps, 's' | 'tryApp
 
 /* ------------------------------------------------------------------ Permissions */
 
-function PermissionsTab({ orgSlug, nodeId, isAdmin }: { orgSlug: string; nodeId: string; isAdmin: boolean }) {
-  const url = `/api/portal/o/${encodeURIComponent(orgSlug)}/dashboards/${encodeURIComponent(nodeId)}/grants`
-  const mode = usePortalMode()
-  const [rows, setRows] = useState<GrantRow[] | null>(null)
-  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null)
-  useEffect(() => { void api<{ grants: GrantRow[] }>(url, 'GET').then((r) => (r.ok ? setRows(r.data.grants) : setMsg({ text: r.error, error: true }))) }, [url])
-  const upd = (i: number, patch: Partial<GrantRow>) => setRows((r) => r!.map((x, k) => (k === i ? { ...x, ...patch } : x)))
-  const save = async () => {
-    const r = await api<{ grants: GrantRow[] }>(url, 'PUT', { grants: rows })
-    if (r.ok) { setRows(r.data.grants); setMsg({ text: 'Grants saved.' }) } else setMsg({ text: r.error, error: true })
-  }
+function PermissionsTab({ orgSlug, nodeId }: { orgSlug: string; nodeId: string }) {
   return (
     <section aria-label="Permissions" className="space-y-3">
-      <p className="rounded-md border border-brand-border bg-brand-surface p-2 text-xs text-brand-text-muted">{mode === 'mock' ? 'Mock only: these grants live in memory and do not protect anything.' : 'These grants are enforced on the server for every request.'}</p>
-      <p role={msg?.error ? 'alert' : 'status'} className={cn('min-h-4 text-xs', msg?.error ? 'text-brand-danger' : 'text-brand-text-muted')}>{msg?.text}</p>
-      {rows === null ? <p className="text-sm text-brand-text-muted">Loading…</p> : (
-        <table className="w-full text-left text-sm">
-          <caption className="sr-only">Who can open this dashboard</caption>
-          <thead className="text-xs uppercase tracking-wider text-brand-text-muted"><tr><th scope="col" className="py-1.5 pr-2 font-medium">Who</th><th scope="col" className="py-1.5 pr-2 font-medium">Type</th><th scope="col" className="py-1.5 pr-2 font-medium">Access</th><th scope="col" className="py-1.5 font-medium"><span className="sr-only">Remove</span></th></tr></thead>
-          <tbody className="divide-y divide-brand-border">
-            {rows.map((g, i) => (
-              <tr key={i}>
-                <td className="py-1 pr-2"><input aria-label={`Who, row ${i + 1}`} value={g.principal} disabled={!isAdmin} onChange={(e) => upd(i, { principal: e.target.value })} className={input} /></td>
-                <td className="py-1 pr-2"><select aria-label={`Type, row ${i + 1}`} value={g.kind} disabled={!isAdmin} onChange={(e) => upd(i, { kind: e.target.value as GrantRow['kind'] })} className={input}><option value="user">User</option><option value="role">Role</option><option value="group">Group</option></select></td>
-                <td className="py-1 pr-2"><select aria-label={`Access, row ${i + 1}`} value={g.access} disabled={!isAdmin} onChange={(e) => upd(i, { access: e.target.value as GrantAccess })} className={input}><option value="view">As User (view)</option><option value="edit">As Admin (edit)</option></select></td>
-                <td className="py-1">{isAdmin ? <button type="button" className={btn} aria-label={`Remove row ${i + 1}`} onClick={() => setRows((r) => r!.filter((_, k) => k !== i))}><Trash2 className="size-4" aria-hidden /></button> : null}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {isAdmin && rows ? (
-        <div className="flex gap-2">
-          <button type="button" className={btn} onClick={() => setRows((r) => [...r!, { principal: '', kind: 'user', access: 'view', via: 'Direct grant' }])}><Plus className="size-4" aria-hidden /> Add grant</button>
-          <button type="button" className={cn(btn, primary)} onClick={() => void save()} disabled={rows.some((r) => r.principal.trim() === '')}>Save grants</button>
-        </div>
-      ) : <p className="text-xs text-brand-text-muted">Only organisation admins and the director change who has access.</p>}
+      <AccessPanel orgSlug={orgSlug} target={{ type: 'node', nodeId }} />
     </section>
   )
 }

@@ -138,7 +138,7 @@ describe('undo and redo', () => {
 })
 
 describe('versions: append-only save and restore', () => {
-  const ctx = orgAdmin // the mock has no per-node grants: only Admins write versions
+  const ctx = orgAdmin
   const nodeId = 'wr-d3' // any id; the mock checks it is a dashboard of THIS org below
 
   it('appends instead of overwriting and restore appends a copy', () => {

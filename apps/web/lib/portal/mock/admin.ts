@@ -5,6 +5,7 @@ import { redact } from '@/lib/admin/redact'
 import { reservedHost } from '@/lib/integrations/target-guard'
 import { CREDENTIALS_REQUIRED, CREDENTIALS_REQUIRED_ON_MOVE, HOST_LISTED, HOST_NOT_ALLOWED, HOST_RESERVED, INTEGRATION_NAME_TAKEN, MANAGED_NO_DELETE, MANAGED_NO_EDIT, hostInUse, portOutOfRange, testsLimited } from '@/lib/admin/integration-messages'
 import { PartialSettingsSchema, SETTING_KEYS, resolveSettings, type PartialSettings, type Resolved, type Scope, type SettingKey } from '@/lib/settings/model'
+import { mockGrants } from './grants'
 import { LOCAL_ROW, FOLDERS, clock, db, nextId, type MMember } from './admin-store'
 
 // MOCK implementation of the M4 admin surface. Every function takes the verified OrgAccess first and checks
@@ -22,7 +23,7 @@ const nowIso = () => new Date(clock.now()).toISOString()
 /** The organisation an audit row of a platform action belongs to. */
 const orgOf = (id: string): Ctx => ({ org: { id } as Ctx['org'], role: 'admin', isPlatform: true, capabilities: [] })
 
-function audit(c: Ctx | null, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown> = {}) {
+export function audit(c: Ctx | null, actor: Actor, action: string, targetType: string, targetId: string, detail: Record<string, unknown> = {}) {
   const e: AuditEntry = { id: nextId('a'), at: nowIso(), orgId: c?.org.id ?? null, actor: actor.username, action, targetType, targetId, detail: JSON.stringify(redact(detail)) }
   db().audit.push(e)
 }
@@ -176,9 +177,16 @@ export const organisations = {
   },
 }
 
+/** Same wording as pg users.ts. */
+const grantsSummary = (m: MMember) => {
+  if (m.role === 'admin') return 'Everything in this organisation'
+  const org = db().orgs.find((o) => o.id === m.orgId)!
+  const n = mockGrants({ org: { id: org.id, slug: org.slug } as Ctx['org'] }).filter((g) => g.userId === m.userId).length
+  return n ? `${n} grant${n === 1 ? '' : 's'}` : 'No grants yet'
+}
 const memberRow = (m: MMember): MemberRow => {
   const u = db().users.find((x) => x.id === m.userId)!
-  return { userId: u.id, username: u.username, email: u.email, role: m.role, active: m.active, isPlatform: false, grantsSummary: m.grants, trackingFolders: m.role === 'admin' ? null : [...(m.folders ?? [])] }
+  return { userId: u.id, username: u.username, email: u.email, role: m.role, active: m.active, isPlatform: false, grantsSummary: grantsSummary(m), trackingFolders: m.role === 'admin' ? null : [...(m.folders ?? [])] }
 }
 const directorRow = (): MemberRow => {
   const u = db().users.find((x) => x.isPlatform)!
@@ -186,7 +194,7 @@ const directorRow = (): MemberRow => {
 }
 const orgMember = (c: Ctx, userId: string) => db().members.find((m) => m.orgId === c.org.id && m.userId === userId)
 function newMember(orgId: string, userId: string, role: Role): MMember {
-  const m: MMember = { userId, orgId, role, active: true, folders: role === 'admin' ? null : [], grants: role === 'admin' ? 'Everything in this organisation' : 'No grants yet' }
+  const m: MMember = { userId, orgId, role, active: true, folders: role === 'admin' ? null : [] }
   db().members.push(m)
   return m
 }

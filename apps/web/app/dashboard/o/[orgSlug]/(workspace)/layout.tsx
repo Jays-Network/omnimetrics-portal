@@ -8,8 +8,9 @@ export default async function WorkspaceLayout({ children, params }: { children: 
   const { portal, access } = await requireOrgPage(orgSlug, 'dashboards.view')
   const nodes = await portal.content.tree(access)
   const { role, isPlatform, capabilities } = access
+  // The key includes the role, so a role change (or the dev preview) reloads the tree instead of keeping the old one.
   return (
-    <Workspace key={access.org.id} orgSlug={access.org.slug} initialNodes={nodes} actor={{ role, isPlatform, capabilities }}>
+    <Workspace key={`${access.org.id}:${role}:${isPlatform}`} orgSlug={access.org.slug} orgName={access.org.name} initialNodes={nodes} actor={{ role, isPlatform, capabilities }}>
       {children}
     </Workspace>
   )

@@ -1,6 +1,8 @@
 -- smoke_m5.sql.example
 -- Behavioural smoke test of migrations 005-010 and 012-014 in the THROWAWAY database portal_test.
 -- 014 tests (610-624, 734-737): the role CHECKs admin|user, the grant levels view|edit, hidden_roles admin|user, nothing else changed.
+-- Stage 5c tests (640-649, no migration): account-wide and node grants, one grant per person and node, no non-member or
+-- other-account node, the app role can write and remove them with an audit row, the other account sees none.
 -- 012 must be applied (db/test/rebuild_portal_test.sh.example does it), otherwise tests 540-547 FAIL.
 -- 012 tests (540-547, 771): token_version is INTEGER NOT NULL DEFAULT 0; every login is at 0; the app role
 -- can read and UPDATE it but not INSERT it, has no table-wide UPDATE and cannot write is_platform_admin;
@@ -279,6 +281,17 @@ BEGIN
           (622, 'app', 'none', '014: a new login written the way the app writes it gets role user, and the old names are refused', $q$INSERT INTO app_users (username, email, hashed_password, role) VALUES ('smoke_old_role', 'smoke_old_role@example.test', 'x', 'builder')$q$, 'ERR:app_users_role_check', NULL),
           (623, 'app', 'none', '014: the app role holds no new privilege (still no TRUNCATE on memberships and grants)', $q$SELECT (NOT has_table_privilege(current_user, 'app_memberships', 'TRUNCATE') AND NOT has_table_privilege(current_user, 'app_grants', 'TRUNCATE'))::text$q$, 'true', NULL),
           (624, 'app', 'none', '014: row security is still enabled and forced on memberships, grants, datasets and fields', $q$SELECT (count(*) = 4)::text FROM pg_class WHERE relname IN ('app_memberships', 'app_grants', 'app_datasets', 'app_dataset_fields') AND relrowsecurity AND relforcerowsecurity$q$, 'true', NULL),
+          -- ===== 64x: stage 5c grants (rows the grant screens write; 640 stays for 641, 647 and 648) ====
+          (640, 'app', 'a', '5c: an account-wide grant (node NULL) is accepted',        $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_a}, NULL, 'view')$q$, 'OK', NULL),
+          (641, 'app', 'a', '5c: a second account-wide grant for one person refused',   $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_a}, NULL, 'edit')$q$, 'ERR:app_grants_unique', NULL),
+          (642, 'app', 'a', '5c: a grant on a dashboard is accepted',                   $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_a}, {a_dash}, 'view')$q$, 'OK', NULL),
+          (643, 'app', 'a', '5c: a second grant for one person on one node refused',    $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_a}, {a_dash}, 'edit')$q$, 'ERR:app_grants_unique', NULL),
+          (644, 'app', 'a', '5c: a grant for a non-member of this account refused',     $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_b}, {a_dash}, 'view')$q$, 'ERR:app_grants_member_fk', NULL),
+          (645, 'app', 'a', '5c: a grant on another account''s node refused',           $q$INSERT INTO app_grants (org_id, user_id, node_id, access) VALUES ({org_a}, {user_a}, {b_folder}, 'view')$q$, 'ERR:app_grants_node_fk', NULL),
+          (646, 'app', 'a', '5c: a grant.change audit row is accepted',                 $q$INSERT INTO app_audit_log (org_id, user_id, action, target_type, target_id, detail) VALUES ({org_a}, {user_a}, 'grant.change', 'grant', 'account', '{"from": null, "to": "view"}')$q$, 'OK', NULL),
+          (647, 'app', 'b', '5c: the other account sees none of these grants',          $q$SELECT count(*)::text FROM app_grants WHERE org_id = {org_a}$q$, '0', NULL),
+          (648, 'app', 'a', '5c: the account-wide grant can be removed',                $q$WITH d AS (DELETE FROM app_grants WHERE org_id = {org_a} AND user_id = {user_a} AND node_id IS NOT DISTINCT FROM NULL::uuid RETURNING 1) SELECT count(*)::text FROM d$q$, '1', NULL),
+          (649, 'app', 'a', '5c: the dashboard grant can be removed',                   $q$WITH d AS (DELETE FROM app_grants WHERE org_id = {org_a} AND node_id = {a_dash} RETURNING 1) SELECT count(*)::text FROM d$q$, '1', NULL),
           -- ===== 7xx: platform role ===============================================================
           (700, 'platform', 'none', 'app_is_platform() is true for the platform role', $q$SELECT app_is_platform()::text$q$, 'true', NULL),
           (701, 'app',      'a',    'app_is_platform() is false for portal_app',      $q$SELECT app_is_platform()::text$q$, 'false', NULL),

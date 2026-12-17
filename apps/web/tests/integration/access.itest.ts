@@ -10,7 +10,7 @@ import { inAppTx, withUser } from '@/lib/portal/pg/tx'
 import { getAppDb } from '@/lib/db'
 import { connect, startWorld, type World } from './harness'
 
-// pg-only behaviour (the mock has no real grants), and the transaction-local context.
+// Grant behaviour against the real tables, and the transaction-local context.
 
 describe('grants', () => {
   let w: World

@@ -2,6 +2,8 @@ import type { DashVersion } from '@/lib/builder/model'
 import type { SaveInput, SaveResult } from './mock/versions'
 import type * as A from './mock/admin'
 import type { DatasetsApi } from '@/lib/datasets/model'
+import type { Result } from '@/lib/admin/types'
+import type { PersonAccessView, PersonGrantsInput, TargetAccessView, TargetGrantsInput } from './grant-logic'
 import type { GrantRow, ContentNode, ContentOp, ContentResult, DashboardView, Org, OrgAccess, Role } from '@omnimetrics/types'
 
 /** Who is asking. Comes from the verified session (getCurrentUser), never from the browser. */
@@ -57,6 +59,18 @@ export interface Portal {
   settings: Service<typeof A.settings>
   /** M5 stage 4b: datasets, their listed fields and rules, and the per-role catalogue. Generic: no source is named in code. */
   datasets: DatasetsApi
+  /**
+   * Who has access (grants by user id). Changes: Admins of the account and the developer only. `node` may also be read
+   * by a User with an edit grant on it; `account` and `person` are not found for anyone else.
+   */
+  access: {
+    node(ctx: OrgAccess, nodeId: string): Promise<Result<{ view: TargetAccessView }>>
+    setNode(ctx: OrgAccess, actor: A.Actor, nodeId: string, input: TargetGrantsInput): Promise<Result<{ view: TargetAccessView }>>
+    account(ctx: OrgAccess): Promise<Result<{ view: TargetAccessView }>>
+    setAccount(ctx: OrgAccess, actor: A.Actor, input: TargetGrantsInput): Promise<Result<{ view: TargetAccessView }>>
+    person(ctx: OrgAccess, userId: string): Promise<Result<{ view: PersonAccessView }>>
+    setPerson(ctx: OrgAccess, actor: A.Actor, userId: string, input: PersonGrantsInput): Promise<Result<{ view: PersonAccessView }>>
+  }
   dashboards: {
     /** A dashboard of this organisation, or null (also for ids of other organisations). */
     get(ctx: OrgAccess, nodeId: string): Promise<DashboardView | null>
@@ -66,7 +80,7 @@ export interface Portal {
     saveVersion(ctx: OrgAccess, nodeId: string, input: SaveInput, author: string): Promise<SaveResult>
     /** Grants of one dashboard. Needs `dashboards.edit`; null for another organisation's id. */
     grants(ctx: OrgAccess, nodeId: string): Promise<GrantRow[] | null>
-    /** Replace the grants. Org admins and the director only. `invalid` is raised by pg only (the mock accepts any principal). */
-    setGrants(ctx: OrgAccess, nodeId: string, rows: GrantRow[]): Promise<{ ok: true; grants: GrantRow[] } | { ok: false; code: 'forbidden' | 'not_found' | 'invalid'; error: string }>
+    /** Replace the direct grants (by username). Org admins and the director only. `actor` supplies the audit ip. */
+    setGrants(ctx: OrgAccess, nodeId: string, rows: GrantRow[], actor?: A.Actor): Promise<{ ok: true; grants: GrantRow[] } | { ok: false; code: 'forbidden' | 'not_found' | 'invalid'; error: string }>
   }
 }

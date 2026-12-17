@@ -3,13 +3,14 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { ChevronRight, LayoutDashboard, Search } from 'lucide-react'
-import { pathOf } from '@/lib/portal/tree'
+import { noAccessMessage } from '@/lib/portal/access-panel'
+import { isAdmin, pathOf } from '@/lib/portal/tree'
 import { GlassPanel } from '@/components/fx/glass-panel'
 import { useWorkspace } from './workspace'
 
 /** Every dashboard of the organisation with its folder path; follows live tree edits. */
 export function DashboardList() {
-  const { nodes, orgSlug } = useWorkspace()
+  const { nodes, orgSlug, orgName, actor } = useWorkspace()
   const [q, setQ] = useState('')
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
@@ -19,6 +20,15 @@ export function DashboardList() {
       .filter(({ path }) => !needle || path.map((p) => p.name).join(' ').toLowerCase().includes(needle))
       .sort((a, b) => a.path.map((p) => p.name).join('/').localeCompare(b.path.map((p) => p.name).join('/')))
   }, [nodes, q])
+
+  const noAccess = noAccessMessage(actor, nodes, orgName)
+  if (noAccess) {
+    return (
+      <GlassPanel tone="data" className="p-3">
+        <p className="px-1 py-6 text-center text-sm text-brand-text-muted">{noAccess}</p>
+      </GlassPanel>
+    )
+  }
 
   return (
     <GlassPanel tone="data" className="p-3">
@@ -36,7 +46,7 @@ export function DashboardList() {
         {rows.length} dashboard{rows.length === 1 ? '' : 's'}
       </p>
       {rows.length === 0 ? (
-        <p className="px-1 py-6 text-center text-sm text-brand-text-muted">{q ? 'No dashboards match.' : 'No dashboards yet. Create a folder, then a dashboard inside it.'}</p>
+        <p className="px-1 py-6 text-center text-sm text-brand-text-muted">{q ? 'No dashboards match.' : isAdmin(actor) ? 'No dashboards yet. Create a folder, then a dashboard inside it.' : 'No dashboards here yet.'}</p>
       ) : (
         <ul className="divide-y divide-brand-border">
           {rows.map(({ n, path }) => (

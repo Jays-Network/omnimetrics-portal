@@ -11,16 +11,14 @@ export interface ContractWorld {
   /** All in organisation A except `other`, an admin of organisation B. */
   director: OrgAccess
   orgAdmin: OrgAccess
-  /** A User holding an EDIT grant on the whole account (pg). The mock has no per-node grants, so there it is a plain User. */
+  /** A User holding an EDIT grant on the whole account. */
   editor: OrgAccess
   /** A User holding a VIEW grant on the whole account. */
   reader: OrgAccess
   other: OrgAccess
-  /** True when Users can edit through a grant (pg). False for the mock: its Users are view-only and every write is Admin-only. */
-  editsWithGrant: boolean
   /** A username that may be granted access in organisation A. */
   analyst: string
-  /** pg needs real grants for `editor` and `reader`; the mock has none to give. */
+  /** Gives `editor` and `reader` their grants. */
   grantBaseline(): Promise<void>
 }
 
@@ -52,9 +50,8 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
 
     it('only admins create or change top-level folders; a User with an edit grant works inside; a User with a view grant changes nothing', async () => {
       expect(await apply(w.editor, { op: 'create', kind: 'folder', parentId: null, name: 'Top B' })).toMatchObject({ ok: false, code: 'forbidden' })
-      const sub = w.editsWithGrant ? await make(w.editor, 'folder', root, 'Sub') : await make(w.orgAdmin, 'folder', root, 'Sub')
-      if (w.editsWithGrant) await make(w.editor, 'dashboard', sub, 'Board')
-      else expect(await apply(w.editor, { op: 'create', kind: 'dashboard', parentId: sub, name: 'Board' })).toMatchObject({ ok: false, code: 'forbidden' })
+      const sub = await make(w.editor, 'folder', root, 'Sub')
+      await make(w.editor, 'dashboard', sub, 'Board')
       expect(await apply(w.reader, { op: 'create', kind: 'folder', parentId: sub, name: 'X' })).toMatchObject({ ok: false, code: 'forbidden' })
       expect(await apply(w.reader, { op: 'rename', id: sub, name: 'X' })).toMatchObject({ ok: false, code: 'forbidden' })
       expect(await apply(w.reader, { op: 'delete', id: sub })).toMatchObject({ ok: false, code: 'forbidden' })
@@ -153,7 +150,7 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
       expect((await w.portal.dashboards.get(w.orgAdmin, d))!.path.map((n) => n.id)).toEqual([root, d])
       expect((await w.portal.dashboards.get(w.director, d))!.yourAccess).toBe('edit')
       expect((await w.portal.dashboards.get(w.orgAdmin, d))!.yourAccess).toBe('edit')
-      expect((await w.portal.dashboards.get(w.editor, d))!.yourAccess).toBe(w.editsWithGrant ? 'edit' : 'view')
+      expect((await w.portal.dashboards.get(w.editor, d))!.yourAccess).toBe('edit')
       const adminRows = (await w.portal.dashboards.get(w.orgAdmin, d))!.grants
       expect(adminRows.length).toBeGreaterThan(0)
       for (const r of adminRows) expect(['view', 'edit']).toContain(r.access)
@@ -163,7 +160,7 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
 
     it('appends versions; restore is a new copy; history is never rewritten', async () => {
       const d = await make(w.orgAdmin, 'dashboard', root, 'Board')
-      const author = w.editsWithGrant ? w.editor : w.orgAdmin // a User needs an edit grant (pg); the mock's writers are Admins
+      const author = w.editor // a User with an edit grant
       const before = (await w.portal.dashboards.versions(author, d))!
       expect(before.map((v) => v.n)).toEqual([1])
       const next = addPanel(before[0]!.spec, 'gauge', 'new1')
@@ -191,12 +188,8 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
       const d = await make(w.orgAdmin, 'dashboard', root, 'Board')
       const spec = (await w.portal.dashboards.versions(w.orgAdmin, d))!.at(-1)!.spec
       const edit = await w.portal.dashboards.saveVersion(w.editor, d, { spec: addPanel(spec, 'gauge', 'g1'), note: 'by an editor' }, 'e').catch((e: Error) => e.message)
-      if (w.editsWithGrant) {
-        expect(edit).toMatchObject({ ok: true })
-        expect(await apply(w.editor, { op: 'rename', id: d, name: 'Renamed' })).toMatchObject({ ok: true })
-      } else {
-        expect(edit).toBe('forbidden') // the mock has no per-node grants: its Users never edit
-      }
+      expect(edit).toMatchObject({ ok: true })
+      expect(await apply(w.editor, { op: 'rename', id: d, name: 'Renamed' })).toMatchObject({ ok: true })
       await expect(w.portal.dashboards.saveVersion(w.reader, d, { spec: addPanel(spec, 'gauge', 'g2'), note: 'by a reader' }, 'r')).rejects.toThrow('forbidden')
       expect(await apply(w.reader, { op: 'rename', id: d, name: 'Nope' })).toMatchObject({ ok: false, code: 'forbidden' })
     })
@@ -212,7 +205,7 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
       await expect(w.portal.dashboards.saveVersion(w.editor, d, { restore: 1 }, 'b')).rejects.toThrow('forbidden')
       expect(await w.portal.dashboards.versions(w.orgAdmin, d)).not.toBeNull()
       expect((await w.portal.dashboards.saveVersion(w.director, d, { spec, note: 'editable again' }, 'd')).ok).toBe(true)
-      expect((await w.portal.dashboards.get(w.editor, d))!.yourAccess).toBe(w.editsWithGrant ? 'edit' : 'view')
+      expect((await w.portal.dashboards.get(w.editor, d))!.yourAccess).toBe('edit')
     })
 
     it('lets only admins change grants', async () => {
@@ -223,8 +216,7 @@ export function portalContract(label: string, setup: () => Promise<ContractWorld
       expect(await w.portal.dashboards.setGrants(w.reader, d, [row])).toMatchObject({ ok: false, code: 'forbidden' })
       expect(await w.portal.dashboards.setGrants(w.orgAdmin, d, [row])).toMatchObject({ ok: true })
       expect((await w.portal.dashboards.get(w.orgAdmin, d))!.grants).toContainEqual(row)
-      if (w.editsWithGrant) expect(await w.portal.dashboards.grants(w.editor, d)).toContainEqual(row) // may read the panel, not change it
-      else await expect(w.portal.dashboards.grants(w.editor, d)).rejects.toThrow('forbidden')
+      expect(await w.portal.dashboards.grants(w.editor, d)).toContainEqual(row) // may read the panel, not change it
       await expect(w.portal.dashboards.grants(w.reader, d)).rejects.toThrow('forbidden')
       expect(await w.portal.dashboards.grants(w.other, d)).toBeNull()
     })

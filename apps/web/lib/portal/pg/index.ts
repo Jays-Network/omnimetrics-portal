@@ -5,6 +5,7 @@ import * as account_ from './account'
 import * as content from './content'
 import * as datasetsRepo from '@/lib/datasets/pg'
 import * as dashboards from './dashboards'
+import * as grantsRepo from './grants'
 import * as integrationsRepo from './integrations'
 import { assertOrgCtx, type OrgCtx } from './org'
 import * as organisationsRepo from './organisations'
@@ -60,6 +61,15 @@ const settings: Portal['settings'] = {
   set: async (c, actor, scope, values, unset) => settingsRepo.set(own(c), actor, scope, values, unset),
 }
 
+const access: Portal['access'] = {
+  node: async (c, nodeId) => grantsRepo.node(own(c), nodeId),
+  setNode: async (c, actor, nodeId, input) => grantsRepo.setNode(own(c), actor, nodeId, input),
+  account: async (c) => grantsRepo.account(own(c)),
+  setAccount: async (c, actor, input) => grantsRepo.setAccount(own(c), actor, input),
+  person: async (c, userId) => grantsRepo.person(own(c), userId),
+  setPerson: async (c, actor, userId, input) => grantsRepo.setPerson(own(c), actor, userId, input),
+}
+
 const datasets: Portal['datasets'] = {
   list: async (c) => datasetsRepo.list(own(c)),
   get: async (c, id) => datasetsRepo.get(own(c), id),
@@ -84,8 +94,9 @@ export const pgPortal: Portal = {
     versions: async (ctx, nodeId) => dashboards.versions(own(ctx), nodeId),
     saveVersion: async (ctx, nodeId, input, author) => dashboards.saveVersion(own(ctx), nodeId, input, author),
     grants: async (ctx, nodeId) => dashboards.grants(own(ctx), nodeId),
-    setGrants: async (ctx, nodeId, rows) => dashboards.setGrants(own(ctx), nodeId, rows),
+    setGrants: async (ctx, nodeId, rows, actor) => dashboards.setGrants(own(ctx), nodeId, rows, actor),
   },
+  access,
   integrations,
   datasets,
   organisations,

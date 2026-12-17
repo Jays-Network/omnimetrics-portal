@@ -18,7 +18,6 @@ portalContract(
       editor: await w.ctx(w.aEditor),
       reader: await w.ctx(w.aReader),
       other: await w.ctx(w.bAdmin, w.orgB.slug),
-      editsWithGrant: true,
       analyst: w.aReader.username,
       grantBaseline: async () => {
         await w.grant(w.orgA.id, w.aEditor.id, null, 'edit')

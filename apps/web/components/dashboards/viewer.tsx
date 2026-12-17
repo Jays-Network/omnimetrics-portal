@@ -61,7 +61,7 @@ function AccessPanel({ view }: { view: DashboardView }) {
       </div>
       <p className="mb-2 text-sm text-brand-text-muted">
         Your access: <strong className="font-medium text-brand-text">{ACCESS_LABEL[view.yourAccess]}</strong>.
-        {view.grants.length === 0 ? ' The list of who else has access is shown to builders and admins.' : ''}
+        {view.grants.length === 0 ? ' The list of who else has access is shown to admins and to people who can edit it.' : ''}
       </p>
       {view.grants.length > 0 ? (
         <div className="overflow-x-auto">

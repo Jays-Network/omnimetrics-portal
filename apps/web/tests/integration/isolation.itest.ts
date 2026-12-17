@@ -7,6 +7,7 @@ import * as account from '@/lib/portal/pg/account'
 import * as content from '@/lib/portal/pg/content'
 import * as dashboards from '@/lib/portal/pg/dashboards'
 import * as datasets from '@/lib/portal/pg/datasets'
+import * as grants from '@/lib/portal/pg/grants'
 import { columnsDriver } from '@/lib/datasets/introspect'
 import { driver } from '@/lib/integrations/test-connection'
 import * as integrations from '@/lib/portal/pg/integrations'
@@ -157,6 +158,30 @@ const matrix: Record<string, () => Promise<void>> = {
     const foreign = await dashboards.setGrants(actors[0]!, a.dash, row(w.bAdmin.username))
     expect(foreign).toMatchObject({ ok: false, code: 'invalid' })
     expect(foreign).toEqual(await dashboards.setGrants(actors[0]!, a.dash, row('nobody_has_this_name')))
+  },
+  'grants.node': async () => {
+    await sameAsMissing((ctx, id) => grants.node(ctx, id), b.dash)
+    await sameAsMissing((ctx, id) => grants.node(ctx, id), b.folder)
+    noForeign(await grants.node(actors[0]!, a.folder))
+  },
+  'grants.setNode': async () => {
+    await sameAsMissing((ctx, id) => grants.setNode(ctx, as(ctx), id, { grants: [] }), b.dash)
+    await sameAsMissing((ctx, id) => grants.setNode(ctx, as(ctx), id, { grants: [] }), b.folder)
+    // B's user cannot be granted in A, and answers like an id nobody has
+    await sameAsMissing((ctx, userId) => grants.setNode(ctx, as(ctx), a.folder, { grants: [{ userId, access: 'view' }] }), w.bAdmin.id)
+  },
+  'grants.account': async () => {
+    noForeign(await grants.account(actors[0]!))
+    for (const ctx of actors.slice(1)) expect(await grants.account(ctx)).toMatchObject({ ok: false, code: 'not_found' })
+  },
+  'grants.setAccount': async () => sameAsMissing((ctx, userId) => grants.setAccount(ctx, as(ctx), { grants: [{ userId, access: 'view' }] }), w.bAdmin.id),
+  'grants.person': async () => {
+    await sameAsMissing((ctx, id) => grants.person(ctx, id), w.bAdmin.id)
+    noForeign(await grants.person(actors[0]!, w.aReader.id))
+  },
+  'grants.setPerson': async () => {
+    await sameAsMissing((ctx, id) => grants.setPerson(ctx, as(ctx), id, { account: 'view', grants: [] }), w.bAdmin.id)
+    await sameAsMissing((ctx, nodeId) => grants.setPerson(ctx, as(ctx), w.aReader.id, { account: null, grants: [{ nodeId, access: 'view' }] }), b.folder)
   },
   'orgs.listAccessible': async () => {
     for (const who of [w.aAdmin, w.aEditor, w.aReader]) {
@@ -363,7 +388,7 @@ async function withSessionVersion<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const modules = { account, content, dashboards, datasets, integrations, org, organisations, orgs, settings, users }
+const modules = { account, content, dashboards, datasets, grants, integrations, org, organisations, orgs, settings, users }
 
 type Call = () => Promise<unknown>
 const SECRETS = /hashed_?password|\$2[aby]\$/i
@@ -424,6 +449,12 @@ describe('no repository function returns a password hash', () => {
       'dashboards.saveVersion': () => dashboards.saveVersion(admin, a.dash, { restore: 1 }, 'x'),
       'dashboards.grants': () => dashboards.grants(admin, a.dash),
       'dashboards.setGrants': () => dashboards.setGrants(admin, a.dash, []),
+      'grants.node': () => grants.node(admin, a.folder),
+      'grants.setNode': () => grants.setNode(admin, me, a.folder, { grants: [{ userId: member, access: 'view' }] }),
+      'grants.account': () => grants.account(admin),
+      'grants.setAccount': () => grants.setAccount(admin, me, { grants: [{ userId: member, access: 'view' }] }),
+      'grants.person': () => grants.person(admin, member),
+      'grants.setPerson': () => grants.setPerson(admin, me, member, { account: null, grants: [{ nodeId: a.folder, access: 'edit' }] }),
       'orgs.listAccessible': () => orgs.listAccessible({ id: w.aAdmin.id, username: w.aAdmin.username }),
       'orgs.listAll': () => orgs.listAll(),
       'org.requireOrg': () => org.requireOrg(w.aAdmin, w.orgA.slug),
@@ -468,7 +499,7 @@ describe('isolation matrix: coverage', () => {
   })
   it('knows every file of the pg layer', () => {
     // A new repository module must be added to `modules` above; helpers are listed here.
-    const helpers = ['access.ts', 'context.ts', 'errors.ts', 'index.ts', 'tx.ts']
+    const helpers = ['access.ts', 'context.ts', 'errors.ts', 'grant-store.ts', 'index.ts', 'tx.ts']
     const files = readdirSync(path.resolve(__dirname, '../../lib/portal/pg')).sort()
     expect(files).toEqual([...helpers, ...Object.keys(modules).map((m) => `${m}.ts`)].sort())
   })

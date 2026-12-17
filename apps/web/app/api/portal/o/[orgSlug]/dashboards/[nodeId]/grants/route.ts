@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { guardOrg } from '@/lib/portal/route'
 import { z } from 'zod'
-import { GrantsSchema, canManageGrants } from '@/lib/portal/mock/grants'
+import { GrantsSchema } from '@/lib/portal/grant-logic'
+import { isOrgAdmin } from '@/lib/portal/access-rule'
 
 // Reading needs edit access on the dashboard (checked per node in the portal); writing needs an org Admin or the developer.
 const STATUS = { forbidden: 403, not_found: 404, invalid: 400 } as const
@@ -23,9 +24,9 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
   const { orgSlug, nodeId } = await params
   const g = await guardOrg(orgSlug, 'dashboards.view')
   if ('res' in g && g.res) return g.res
-  if (!canManageGrants(g.access!)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 }) // a User with an edit grant cannot grant
+  if (!isOrgAdmin(g.access!)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 }) // a User with an edit grant cannot grant
   const body = z.object({ grants: GrantsSchema }).strict().safeParse(await request.json().catch(() => null))
   if (!body.success) return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
-  const r = await g.portal!.dashboards.setGrants(g.access!, nodeId, body.data.grants.map((x) => ({ ...x, via: x.via || 'Direct grant' })))
+  const r = await g.portal!.dashboards.setGrants(g.access!, nodeId, body.data.grants.map((x) => ({ ...x, via: x.via || 'Direct grant' })), { ...g.actor!, ip: request.headers.get('x-real-ip') })
   return r.ok ? NextResponse.json(r) : NextResponse.json({ error: r.error }, { status: STATUS[r.code] })
 }
