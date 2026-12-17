@@ -232,3 +232,7 @@ All open questions answered "as recommended" in docs/PLAN_ACCOUNTS.md.
 - **Y4.** A suspended member may hold grants (they apply again on reactivation). A target who is not a member of this account is refused with the same text whether or not that login exists elsewhere.
 - **Y5.** A soft-deleted node cannot be granted on (not_found). Saving a person's access keeps their grants on deleted nodes, so a restore returns the same access.
 
+## M5 stage 5d decisions (2026-12-17; made in the stage brief; Jay may veto Z1; no tracking number changes)
+- **Z1.** The sub-account cap is a column, `app_orgs.sub_account_cap smallint NOT NULL DEFAULT 25` (0 to 100), meaningful for top accounts. The platform role (developer) may change it; `portal_app` may not. Archived sub-accounts do not count towards the cap; suspended ones do. Only an explicit Admin membership in the top can call `app_create_sub_account` (the developer flag alone cannot).
+- **Z2.** `app_create_sub_account` writes no audit row. The app writes it in 5e, in the new account's context. `app_effective_role` is NULL for EVERYONE, the developer included, when the account is not usable; for a usable account it answers only about `app.user_id` (another person: NULL, except the developer's 'admin'). EXECUTE: `portal_app` only.
+- **Z3.** `app_orgs.tier` keeps `DEFAULT 1`, so the existing platform create path (which names no tier) is unchanged. A row without a parent is a top account. `tier` is limited to 1 or 2 by CHECK (`app_orgs_tier_value`).

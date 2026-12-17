@@ -1,0 +1,325 @@
+-- 015_account_hierarchy.sql.example
+-- Sub-accounts in the database: one level of parent/child on app_orgs, the effective role, the sub-account creation
+-- function and the read of a parent's Admins (M5 stage 5d; docs/PLAN_ACCOUNTS.md sections B1 to B5, G2; DECISIONS Z1 to Z3).
+-- NOT APPLIED BY CLAUDE. Run it on the throwaway portal_test first (docs/M5_APPLY_CHECKLIST.md section 6 and
+-- db/test/migration_015_test.sh.example), read the printed report, and only then on the real database.
+--
+-- RUN AS:  portal_owner (owner_role, the table owner), in the portal database omnimetrics_portal. After 014 (and 013 before it).
+--   psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/015_account_hierarchy.sql.example 2>&1 | tee 015_report.txt
+--   Optional: -v app_role=<role>        (default portal_app)
+--             -v platform_role=<role>   (default portal_platform; the same name 010 was given)
+--   The throwaway test DB passes -v app_role=portal_test_app -v platform_role=portal_test_platform.
+-- Rollback: 015_account_hierarchy.down.sql.example (refuses while any sub-account exists).
+-- No app change ships with it: the current app (which does not know about parents) runs unchanged on this shape.
+--
+-- WHAT IT DOES (one transaction)
+--   0. Pre-checks: 010 and 014 applied; 015 not applied yet. A refusal changes nothing.
+--   1. app_orgs: tier smallint NOT NULL DEFAULT 1 (1 = top, 2 = sub), parent_id, parent_tier, and the database-enforced
+--      rules: a parent exists and is itself a top account, so no cycle and no third level. Existing rows become tops.
+--      The DEFAULT stays, so the existing platform create path (which names no tier) keeps working.
+--      sub_account_cap smallint NOT NULL DEFAULT 25 (0 to 100): meaningful for top accounts only.
+--   2. app_effective_role(org, usr)   SECURITY INVOKER: no new privilege; portal_app only.
+--      app_create_sub_account(...)    SECURITY DEFINER: the one way portal_app creates an account. NO AUDIT ROW: the app
+--                                     writes it in stage 5e, in the new account's context.
+--      app_parent_admins()            SECURITY DEFINER: usernames of the parent's Admins, nothing else.
+--   3. The platform role's table-wide UPDATE on app_orgs (010) becomes UPDATE on (name, status, sub_account_cap). So
+--      tier, parent_id and parent_tier can never be changed by either app role (no trigger needed). portal_app still
+--      cannot write app_orgs at all.
+--   4. Assertions that abort (and roll back) the whole file.
+-- No policy is added or changed. No tracking data is touched.
+--
+-- CHECKS AFTER RUNNING:
+--   SELECT slug, tier, parent_id, sub_account_cap FROM app_orgs ORDER BY slug;    -- every row: 1, empty, 25
+--   SELECT has_table_privilege('portal_platform','app_orgs','UPDATE'),             -- f
+--          has_column_privilege('portal_platform','app_orgs','name','UPDATE'),     -- t
+--          has_column_privilege('portal_platform','app_orgs','tier','UPDATE');     -- f
+
+\if :{?app_role}
+\else
+    \set app_role portal_app
+\endif
+\if :{?platform_role}
+\else
+    \set platform_role portal_platform
+\endif
+
+BEGIN;
+
+SELECT set_config('app.migr_role', :'app_role', true),
+       set_config('app.migr_platform_role', :'platform_role', true);
+
+-- ---- 0. pre-checks and the "before" snapshot of row security and privileges -------------------------------------------
+DO $$
+DECLARE
+    r text := current_setting('app.migr_role');
+    p text := current_setting('app.migr_platform_role');
+    def text;
+    snap text;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN RAISE EXCEPTION '015: role % does not exist', r; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = p) THEN RAISE EXCEPTION '015: platform role % does not exist', p; END IF;
+    IF r = p THEN RAISE EXCEPTION '015: app_role and platform_role must differ (both are %)', r; END IF;
+    IF to_regclass('app_orgs') IS NULL OR to_regprocedure('app_is_platform()') IS NULL THEN
+        RAISE EXCEPTION '015: apply 005 to 010 first';
+    END IF;
+    SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint
+     WHERE conname = 'app_memberships_role_check' AND conrelid = 'app_memberships'::regclass;
+    IF def IS NULL OR def LIKE '%builder%' THEN
+        RAISE EXCEPTION '015: apply 014 first (the membership role CHECK still names builder, or is missing). Nothing was changed.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app_orgs'::regclass AND attname = 'tier' AND NOT attisdropped) THEN
+        RAISE EXCEPTION '015: already applied (app_orgs.tier exists). Nothing was changed.';
+    END IF;
+    IF NOT has_table_privilege(p, 'app_orgs', 'UPDATE') THEN
+        RAISE EXCEPTION '015: % does not hold the table-wide UPDATE on app_orgs that 010 grants (wrong -v platform_role?)', p;
+    END IF;
+
+    -- everything except app_orgs' own privileges, which this file changes and checks separately
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity
+               || '|acl=' || CASE WHEN c.relname = 'app_orgs' THEN '-' ELSE coalesce(c.relacl::text, '') END AS x
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND c.relname <> 'app_orgs'
+           AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    PERFORM set_config('app.migr015_acl', snap, true);
+    -- app_orgs table privileges, without the one that goes away
+    SELECT coalesce(string_agg(x, ',' ORDER BY x), '') INTO snap FROM (
+        SELECT a.grantee::text || ':' || a.privilege_type || ':' || a.is_grantable AS x
+          FROM pg_class c, aclexplode(c.relacl) a
+         WHERE c.oid = 'app_orgs'::regclass
+           AND NOT (a.privilege_type = 'UPDATE' AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = p))
+    ) s;
+    PERFORM set_config('app.migr015_orgs_acl', snap, true);
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app_orgs'::regclass AND attacl IS NOT NULL AND NOT attisdropped) THEN
+        RAISE EXCEPTION '015: app_orgs already has column privileges (not the 010 state). Nothing was changed.';
+    END IF;
+END $$;
+
+-- ---- 1. the hierarchy -------------------------------------------------------------------------------------------------
+ALTER TABLE app_orgs
+    ADD COLUMN tier            smallint NOT NULL DEFAULT 1,
+    ADD COLUMN parent_id       uuid,
+    ADD COLUMN parent_tier     smallint,
+    ADD COLUMN sub_account_cap smallint NOT NULL DEFAULT 25;
+
+ALTER TABLE app_orgs
+    ADD CONSTRAINT app_orgs_tier_value            CHECK (tier IN (1, 2)),
+    ADD CONSTRAINT app_orgs_tier_parent           CHECK ((parent_id IS NULL) = (tier = 1)),
+    ADD CONSTRAINT app_orgs_not_own_parent        CHECK (parent_id IS NULL OR parent_id <> id),
+    ADD CONSTRAINT app_orgs_parent_pair           CHECK ((parent_id IS NULL) = (parent_tier IS NULL)),
+    ADD CONSTRAINT app_orgs_parent_is_top         CHECK (parent_tier IS NULL OR parent_tier = 1),
+    ADD CONSTRAINT app_orgs_sub_account_cap_range CHECK (sub_account_cap BETWEEN 0 AND 100),
+    ADD CONSTRAINT app_orgs_id_tier_key           UNIQUE (id, tier);
+ALTER TABLE app_orgs
+    ADD CONSTRAINT app_orgs_parent_fk FOREIGN KEY (parent_id, parent_tier) REFERENCES app_orgs (id, tier);  -- match simple
+CREATE INDEX idx_app_orgs_parent_id ON app_orgs (parent_id) WHERE parent_id IS NOT NULL;
+
+-- ---- 2. functions -----------------------------------------------------------------------------------------------------
+-- The role `usr` has in account `org`, or NULL. In this order:
+--   1. an account that is not usable (itself not active, or its parent not active): NULL for EVERYONE, the developer
+--      included (a closed account is NotFound for everyone);
+--   2. the developer (an active login with is_platform_admin): 'admin';
+--   3. a question about anyone but app.user_id: NULL (it would need that person's membership rows);
+--   4. the higher of the own ACTIVE membership and 'admin' for an ACTIVE Admin of the parent. Nothing flows up or sideways.
+-- SECURITY INVOKER: portal_app reads its own memberships in any account through the self_read policy.
+CREATE FUNCTION app_effective_role(org uuid, usr uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY INVOKER
+SET search_path = pg_catalog, public
+AS $$
+    SELECT CASE
+             WHEN o.status <> 'active' OR (o.parent_id IS NOT NULL AND p.status IS DISTINCT FROM 'active') THEN NULL
+             WHEN me.is_platform_admin THEN 'admin'
+             WHEN usr IS DISTINCT FROM public.app_current_user() THEN NULL
+             WHEN EXISTS (SELECT 1 FROM public.app_memberships m
+                           WHERE m.org_id = o.parent_id AND m.user_id = usr AND m.is_active AND m.role = 'admin') THEN 'admin'
+             ELSE (SELECT m.role FROM public.app_memberships m WHERE m.org_id = o.id AND m.user_id = usr AND m.is_active)
+           END
+      FROM public.app_orgs o
+      JOIN public.app_users me ON me.id = usr AND me.is_active
+      LEFT JOIN public.app_orgs p ON p.id = o.parent_id
+     WHERE o.id = org
+$$;
+
+-- A new sub-account of `p_parent`, by an ACTIVE EXPLICIT Admin of it (app.user_id). The developer does not use this: the
+-- platform path creates accounts. Same name and slug rules as that path (lib/portal/pg/organisations.ts), same lock.
+-- Errors: 42501 not allowed (no context, not an Admin, or the parent is not a usable top account); 23514 with constraint
+-- app_orgs_name_len, app_orgs_slug_format or app_orgs_sub_account_cap (cap reached); 23505 with app_orgs_name_taken or
+-- app_orgs_slug_key; 23502 for a NULL slug. Changes no setting. Writes NO audit row (the app does, stage 5e).
+CREATE FUNCTION app_create_sub_account(p_parent uuid, p_name text, p_slug text) RETURNS uuid
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_name text := regexp_replace(p_name, '^\s+|\s+$', '', 'g');
+    v_cap  smallint;
+    v_id   uuid;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.app_memberships m JOIN public.app_users u ON u.id = m.user_id
+                    WHERE m.org_id = p_parent AND m.user_id = public.app_current_user()
+                      AND m.role = 'admin' AND m.is_active AND u.is_active) THEN
+        RAISE EXCEPTION 'sub-account: not allowed' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+
+    -- Serialises every account creation (and so the count below): the lock the platform path takes for names.
+    PERFORM pg_advisory_xact_lock(hashtextextended('app_orgs.name', 0));
+
+    -- FOR SHARE: the parent cannot be suspended, or its cap changed, until this transaction ends.
+    SELECT o.sub_account_cap INTO v_cap FROM public.app_orgs o
+     WHERE o.id = p_parent AND o.tier = 1 AND o.status = 'active' FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'sub-account: not allowed' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF v_name IS NULL OR length(v_name) NOT BETWEEN 2 AND 60 THEN
+        RAISE EXCEPTION 'sub-account: name must be 2 to 60 characters' USING ERRCODE = 'check_violation', CONSTRAINT = 'app_orgs_name_len';
+    END IF;
+    -- archived sub-accounts do not count towards the cap; suspended ones do
+    IF (SELECT count(*) FROM public.app_orgs o WHERE o.parent_id = p_parent AND o.status <> 'archived') >= v_cap THEN
+        RAISE EXCEPTION 'sub-account: cap reached' USING ERRCODE = 'check_violation', CONSTRAINT = 'app_orgs_sub_account_cap';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.app_orgs o WHERE lower(o.name) = lower(v_name)) THEN
+        RAISE EXCEPTION 'sub-account: name taken' USING ERRCODE = 'unique_violation', CONSTRAINT = 'app_orgs_name_taken';
+    END IF;
+
+    INSERT INTO public.app_orgs (slug, name, status, tier, parent_id, parent_tier)
+    VALUES (p_slug, v_name, 'active', 2, p_parent, 1)
+    RETURNING id INTO v_id;
+    RETURN v_id;
+END
+$$;
+
+-- The active Admins of the current account's parent, usernames only (shown read-only as inherited). Nothing for a
+-- caller who is not an effective member of the current account, and nothing for a top account. FORCE RLS binds the
+-- owner, so the parent's context is set for one read and the caller's value is put back.
+CREATE FUNCTION app_parent_admins() RETURNS TABLE (username text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_org    uuid := public.app_current_org();
+    v_parent uuid;
+    v_prev   text;
+    v_names  text[];
+BEGIN
+    IF v_org IS NULL OR public.app_effective_role(v_org, public.app_current_user()) IS NULL THEN RETURN; END IF;
+    SELECT o.parent_id INTO v_parent FROM public.app_orgs o WHERE o.id = v_org;
+    IF v_parent IS NULL THEN RETURN; END IF;
+
+    v_prev := current_setting('app.org_id', true);
+    PERFORM set_config('app.org_id', v_parent::text, true);
+    SELECT array_agg(u.username::text ORDER BY u.username) INTO v_names
+      FROM public.app_memberships m JOIN public.app_users u ON u.id = m.user_id
+     WHERE m.org_id = v_parent AND m.role = 'admin' AND m.is_active AND u.is_active;
+    PERFORM set_config('app.org_id', v_prev, true);
+
+    RETURN QUERY SELECT unnest(v_names);
+END
+$$;
+
+REVOKE ALL ON FUNCTION app_effective_role(uuid, uuid)            FROM PUBLIC;
+REVOKE ALL ON FUNCTION app_create_sub_account(uuid, text, text)  FROM PUBLIC;
+REVOKE ALL ON FUNCTION app_parent_admins()                       FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_effective_role(uuid, uuid)           TO :"app_role";
+GRANT EXECUTE ON FUNCTION app_create_sub_account(uuid, text, text) TO :"app_role";
+GRANT EXECUTE ON FUNCTION app_parent_admins()                      TO :"app_role";
+
+-- ---- 3. the platform role updates only these three columns of app_orgs ------------------------------------------------
+REVOKE UPDATE ON app_orgs FROM :"platform_role";
+GRANT UPDATE (name, status, sub_account_cap) ON app_orgs TO :"platform_role";
+
+-- ---- 4. assertions ----------------------------------------------------------------------------------------------------
+DO $$
+DECLARE
+    ra text := current_setting('app.migr_role');
+    rp text := current_setting('app.migr_platform_role');
+    snap text;
+    cname text;
+    bad text;
+    f record;
+    n int;
+BEGIN
+    FOREACH cname IN ARRAY ARRAY['app_orgs_tier_value', 'app_orgs_tier_parent', 'app_orgs_not_own_parent', 'app_orgs_parent_pair',
+                                 'app_orgs_parent_is_top', 'app_orgs_sub_account_cap_range', 'app_orgs_id_tier_key', 'app_orgs_parent_fk'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = cname AND conrelid = 'app_orgs'::regclass AND convalidated) THEN
+            RAISE EXCEPTION '015: constraint % is missing', cname;
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM app_orgs WHERE tier <> 1 OR parent_id IS NOT NULL OR parent_tier IS NOT NULL) THEN
+        RAISE EXCEPTION '015: an existing account is not a top account';
+    END IF;
+
+    -- platform role: UPDATE on exactly name, status, sub_account_cap
+    IF has_table_privilege(rp, 'app_orgs', 'UPDATE') OR has_table_privilege(rp, 'app_orgs', 'DELETE') THEN
+        RAISE EXCEPTION '015: % holds a table-wide UPDATE or DELETE on app_orgs', rp;
+    END IF;
+    SELECT coalesce(string_agg(attname, ',' ORDER BY attname), '') INTO bad FROM pg_attribute
+     WHERE attrelid = 'app_orgs'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege(rp, 'app_orgs', attnum, 'UPDATE');
+    IF bad <> 'name,status,sub_account_cap' THEN RAISE EXCEPTION '015: % may update these app_orgs columns: %', rp, bad; END IF;
+    -- portal_app: no write of any kind
+    IF has_table_privilege(ra, 'app_orgs', 'INSERT,UPDATE,DELETE') OR has_any_column_privilege(ra, 'app_orgs', 'INSERT,UPDATE') THEN
+        RAISE EXCEPTION '015: % can write app_orgs', ra;
+    END IF;
+
+    -- EXECUTE: the owner and the app role, nobody else (so not PUBLIC, not the platform role)
+    FOR f IN SELECT p.oid::regprocedure AS sig, p.proowner, p.proacl, p.prosecdef, p.proconfig
+               FROM pg_proc p WHERE p.oid IN ('app_effective_role(uuid,uuid)'::regprocedure,
+                                              'app_create_sub_account(uuid,text,text)'::regprocedure,
+                                              'app_parent_admins()'::regprocedure) ORDER BY 1 LOOP
+        SELECT string_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END, ',' ORDER BY 1) INTO bad
+          FROM aclexplode(f.proacl) a WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> f.proowner;
+        IF bad IS DISTINCT FROM ra THEN RAISE EXCEPTION '015: EXECUTE on % is held by % (expected % only)', f.sig, bad, ra; END IF;
+        IF f.proowner <> (SELECT relowner FROM pg_class WHERE oid = 'app_memberships'::regclass) THEN
+            RAISE EXCEPTION '015: % is not owned by the table owner', f.sig;
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE oid = f.proowner AND (rolsuper OR rolbypassrls)) THEN
+            RAISE EXCEPTION '015: the owner of % bypasses row security: run as portal_owner', f.sig;
+        END IF;
+        IF f.proconfig IS NULL THEN RAISE EXCEPTION '015: % has no pinned search_path', f.sig; END IF;
+        RAISE NOTICE '015: % (%): EXECUTE owner % and %', f.sig,
+            CASE WHEN f.prosecdef THEN 'SECURITY DEFINER' ELSE 'SECURITY INVOKER' END, pg_get_userbyid(f.proowner), bad;
+    END LOOP;
+
+    -- every app_* table except app_users and app_orgs (unsecured by design, 010) still has RLS enabled and forced
+    SELECT string_agg(c.relname, ',') INTO bad FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+     WHERE ns.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'app\_%' ESCAPE '\'
+       AND c.relname NOT IN ('app_users', 'app_orgs') AND NOT (c.relrowsecurity AND c.relforcerowsecurity);
+    IF bad IS NOT NULL THEN RAISE EXCEPTION '015: tables without enabled+forced RLS: %', bad; END IF;
+
+    -- nothing else changed: row security, policies and every other privilege
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity
+               || '|acl=' || CASE WHEN c.relname = 'app_orgs' THEN '-' ELSE coalesce(c.relacl::text, '') END AS x
+          FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+         WHERE ns.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+         WHERE ns.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND c.relname <> 'app_orgs'
+           AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    IF snap IS DISTINCT FROM current_setting('app.migr015_acl') THEN
+        RAISE EXCEPTION '015: row security or a privilege outside app_orgs changed (it must not)';
+    END IF;
+    SELECT coalesce(string_agg(x, ',' ORDER BY x), '') INTO snap FROM (
+        SELECT a.grantee::text || ':' || a.privilege_type || ':' || a.is_grantable AS x
+          FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid = 'app_orgs'::regclass
+    ) s;
+    IF snap IS DISTINCT FROM current_setting('app.migr015_orgs_acl') THEN
+        RAISE EXCEPTION '015: a table privilege on app_orgs other than the platform UPDATE changed';
+    END IF;
+
+    SELECT count(*) INTO n FROM app_orgs;
+    RAISE NOTICE '015: accounts: %, all top accounts (tier 1, no parent), sub_account_cap 25', n;
+    RAISE NOTICE '015: % may UPDATE app_orgs(name, status, sub_account_cap) only; % cannot write app_orgs', rp, ra;
+    RAISE NOTICE '015: all assertions passed';
+END $$;
+
+COMMIT;

@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# migration_015_test.sh.example
+# Proves migration 015 (account hierarchy) and its down on the THROWAWAY database portal_test, including the cases the
+# smoke test cannot reach: a suspended or archived account and a cap changed by the platform role need both roles and
+# committed rows in one story.
+#
+# RUN AS root:   sudo bash db/test/migration_015_test.sh.example
+# It REBUILDS portal_test twice (REBUILD_UPTO=013 to see 015 refuse, then REBUILD_UPTO=014, no logins), seeds members in
+# the two seeded accounts, applies 015, asserts, applies the down, re-applies, creates sub-accounts, checks behaviour, sees
+# the down refuse, deletes the sub-accounts by hand and applies the down again.
+# AFTER IT, run the normal rebuild again (sudo bash db/test/rebuild_portal_test.sh.example): this leaves portal_test on the
+# OLD shape (014: the down was the last step) and without .env.test passwords for pnpm test:db.
+#
+# Seeds are written as postgres. The migration runs as portal_test_owner. Behaviour is checked with the current role set to
+# portal_test_app or portal_test_platform, so row security and privileges apply as in the app. Refuses any database but
+# portal_test. Prints PASS/FAIL per check and ends with "migration_015_test: R assertions run, N passed, M FAILED"; exit
+# code 1 on any failure. A psql error outside a check that expects one stops the run with "ABORTED during: <step>".
+
+set -euo pipefail
+set +x
+export LC_ALL=C LANG=C # an unset locale makes the perl psql wrapper print warnings
+if [[ $EUID -ne 0 ]]; then echo "Run as root: sudo bash $0" >&2; exit 1; fi
+unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGSERVICE PGOPTIONS PGPASSWORD PGPASSFILE
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO"
+DB=portal_test
+UP=db/migrations/015_account_hierarchy.sql.example
+DOWN=db/migrations/015_account_hierarchy.down.sql.example
+ROLES=(-v app_role=portal_test_app -v platform_role=portal_test_platform)
+
+as_postgres() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
+as_role() { local r="$1"; shift; runuser -u postgres -- env PGOPTIONS="-c role=$r" psql -X -q -v ON_ERROR_STOP=1 -d "$DB" "$@"; }
+as_owner() { as_role portal_test_owner "$@"; }
+val() { as_postgres -tAc "$1"; }
+# The tenant path: app.user_id (and app.org_id, when a slug is given) set, current role portal_test_app. Prints the last line.
+as_app() { # username, account slug or '', sql
+  as_role portal_test_app -tA \
+    -c "SELECT set_config('app.user_id', coalesce((SELECT id::text FROM app_users WHERE username = '$1'), ''), false)" \
+    -c "SELECT set_config('app.org_id', coalesce((SELECT id::text FROM app_orgs WHERE slug = '$2'), ''), false)" \
+    -c "$3" | tail -n 1
+}
+role_of() { as_app "$1" '' "SELECT coalesce(app_effective_role((SELECT id FROM app_orgs WHERE slug = '$2'), app_current_user()), 'none')"; }
+create_sql() { echo "SELECT (app_create_sub_account((SELECT id FROM app_orgs WHERE slug = '$1'), '$2', '$3') IS NOT NULL)::text"; }
+admins_sql="SELECT coalesce(string_agg(username, ',' ORDER BY username COLLATE \"C\"), '-') FROM app_parent_admins()"
+set_org() { as_role portal_test_platform -c "UPDATE app_orgs SET $2 WHERE slug = '$1'"; }
+
+# every privilege, row-security flag and policy count of the app_* tables, as text
+SNAPSHOT="SELECT md5(string_agg(x, ';' ORDER BY x)) FROM (
+  SELECT c.relname || '|' || c.relrowsecurity || c.relforcerowsecurity || '|' || coalesce(c.relacl::text, '') AS x
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+  UNION ALL SELECT c.relname || '.' || a.attname || '|' || a.attacl::text FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND a.attacl IS NOT NULL AND NOT a.attisdropped
+  UNION ALL SELECT 'policies=' || count(*) FROM pg_policy) s"
+
+PASS=0; FAIL=0
+TOTAL=48 # assertions in this file; change it when one is added or removed
+STEP="setup"; COMPLETE=0
+LOG="$(mktemp)"
+on_exit() {
+  local rc=$?
+  rm -f -- "$LOG"
+  if [[ $COMPLETE -ne 1 ]]; then
+    echo >&2
+    echo "migration_015_test: ABORTED during: $STEP (exit $rc). Only $((PASS+FAIL)) of $TOTAL assertions ran. This is NOT a result." >&2
+    [[ $rc -ne 0 ]] || rc=1
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+die() { echo "ERROR: $*" >&2; exit 1; }
+pass() { PASS=$((PASS+1)); echo "PASS  $1"; }
+fail() { FAIL=$((FAIL+1)); echo "FAIL  $1"; }
+is() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1  <-- expected '$3', got '$2'"; fi; }
+expect() { is "$1" "$(val "$2" | tr '\n' ' ' | sed 's/ *$//')" "$3"; } # label, sql (as postgres), expected
+refused() { # label, regex, command...
+  local label="$1" re="$2"; shift 2
+  if "$@" >"$LOG" 2>&1; then fail "$label  <-- succeeded, an error was expected"
+  elif grep -Eq -- "$re" "$LOG"; then pass "$label"
+  else fail "$label  <-- wrong error:"; cat "$LOG"; fi
+}
+apply() { as_owner "${ROLES[@]}" -f "$1" >"$LOG" 2>&1 || { cat "$LOG" >&2; die "$1 did not apply"; }; }
+
+STEP="015 on the 013 shape"
+echo "== rebuild portal_test up to 013: 015 must refuse"
+REBUILD_UPTO=013 bash db/test/rebuild_portal_test.sh.example "$DB" >/dev/null
+[[ "$(val 'SELECT current_database()')" == "portal_test" ]] || die "not portal_test"
+refused "015 refuses without 014" "apply 014 first" as_owner "${ROLES[@]}" -f "$UP"
+expect "the refusal added no column" "SELECT count(*) FROM information_schema.columns WHERE table_name = 'app_orgs' AND column_name IN ('tier','sub_account_cap')" "0"
+
+STEP="rebuild up to 014 and seed"
+echo "== rebuild portal_test up to 014 and seed members (as postgres)"
+REBUILD_UPTO=014 bash db/test/rebuild_portal_test.sh.example "$DB" >/dev/null
+as_postgres <<'SQL'
+INSERT INTO app_users (username, email, hashed_password, role, is_platform_admin)
+  SELECT u, u || '@example.test', 'x', 'user', u = 'h_dev'
+    FROM unnest(ARRAY['h_top_admin','h_top_user','h_sub_admin','h_sub_user','h_other_admin','h_dev']) AS u;
+INSERT INTO app_memberships (org_id, user_id, role)
+  SELECT o.id, u.id, v.role FROM (VALUES ('worldrisk','h_top_admin','admin'), ('worldrisk','h_top_user','user'),
+                                         ('adars','h_other_admin','admin')) AS v(slug, name, role)
+    JOIN app_orgs o ON o.slug = v.slug JOIN app_users u ON u.username = v.name;
+SQL
+expect "seeded: two accounts, both with members" "SELECT (SELECT count(*) FROM app_orgs)||'/'||(SELECT count(DISTINCT org_id) FROM app_memberships)" "2/2"
+BEFORE="$(val "$SNAPSHOT")"
+
+STEP="apply 015"
+echo "== apply 015 (as portal_test_owner)"
+apply "$UP"
+grep -E "015:" "$LOG" || true
+pass "015 applied (its own assertion block passed)"
+expect "both accounts are tier 1 with no parent and cap 25" "SELECT count(*) FROM app_orgs WHERE tier = 1 AND parent_id IS NULL AND parent_tier IS NULL AND sub_account_cap = 25" "2"
+expect "the eight constraints exist by name" "SELECT count(*) FROM pg_constraint WHERE conrelid = 'app_orgs'::regclass AND conname IN ('app_orgs_tier_value','app_orgs_tier_parent','app_orgs_not_own_parent','app_orgs_parent_pair','app_orgs_parent_is_top','app_orgs_sub_account_cap_range','app_orgs_id_tier_key','app_orgs_parent_fk')" "8"
+expect "platform role updates exactly name, status, sub_account_cap" "SELECT string_agg(attname::text, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'app_orgs'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('portal_test_platform', 'app_orgs', attnum, 'UPDATE')" "name,status,sub_account_cap"
+expect "app role cannot write app_orgs" "SELECT (has_table_privilege('portal_test_app','app_orgs','INSERT,UPDATE,DELETE') OR has_any_column_privilege('portal_test_app','app_orgs','INSERT,UPDATE'))::text" "false"
+expect "EXECUTE on the three functions: app role yes, platform role no" "SELECT string_agg(has_function_privilege('portal_test_app', f, 'EXECUTE')::text || has_function_privilege('portal_test_platform', f, 'EXECUTE')::text, ',') FROM unnest(ARRAY['app_effective_role(uuid,uuid)','app_create_sub_account(uuid,text,text)','app_parent_admins()']) f" "truefalse,truefalse,truefalse"
+refused "015 run twice is refused" "already applied" as_owner "${ROLES[@]}" -f "$UP"
+
+STEP="down and re-apply"
+echo "== apply the down, then 015 again"
+apply "$DOWN"
+pass "down applied (its own assertion block passed)"
+is "down: every privilege, row-security flag and policy is as before 015" "$(val "$SNAPSHOT")" "$BEFORE"
+expect "down: columns and functions are gone" "SELECT (SELECT count(*) FROM information_schema.columns WHERE table_name = 'app_orgs')||'/'||(SELECT count(*) FROM pg_proc WHERE proname IN ('app_effective_role','app_create_sub_account','app_parent_admins'))" "5/0"
+refused "down run twice is refused" "015 is not applied" as_owner "${ROLES[@]}" -f "$DOWN"
+apply "$UP"
+pass "015 re-applied after the down"
+
+STEP="sub-accounts and behaviour"
+echo "== sub-accounts and behaviour"
+is "an Admin of a top account creates a sub-account" "$(as_app h_top_admin '' "$(create_sql worldrisk 'Sub One' sub-one)")" "true"
+as_postgres <<'SQL'
+INSERT INTO app_memberships (org_id, user_id, role)
+  SELECT o.id, u.id, v.role FROM (VALUES ('h_sub_admin','admin'), ('h_sub_user','user')) AS v(name, role)
+    JOIN app_orgs o ON o.slug = 'sub-one' JOIN app_users u ON u.username = v.name;
+SQL
+is "parent Admin is admin in the sub-account" "$(role_of h_top_admin sub-one)" "admin"
+is "parent User gets nothing in the sub-account" "$(role_of h_top_user sub-one)" "none"
+is "nothing flows upward" "$(role_of h_sub_admin worldrisk)" "none"
+is "a sub-account member sees the parent's Admins" "$(as_app h_sub_user sub-one "$admins_sql")" "h_top_admin"
+
+refused "a top account with a sub-account cannot become a sub-account" "app_orgs_parent_fk" as_postgres -c "UPDATE app_orgs SET tier = 2, parent_tier = 1, parent_id = (SELECT id FROM app_orgs WHERE slug = 'adars') WHERE slug = 'worldrisk'"
+
+set_org worldrisk "sub_account_cap = 1"
+refused "the cap set by the platform role is enforced" "cap reached" as_app h_top_admin '' "$(create_sql worldrisk 'Sub Two' sub-two)"
+set_org worldrisk "sub_account_cap = 2"
+is "raised by the platform role, the next one is allowed" "$(as_app h_top_admin '' "$(create_sql worldrisk 'Sub Two' sub-two)")" "true"
+
+set_org sub-two "status = 'suspended'"
+refused "a suspended sub-account still counts towards the cap" "cap reached" as_app h_top_admin '' "$(create_sql worldrisk 'Sub Three' sub-three)"
+set_org sub-two "status = 'archived'"
+is "an archived sub-account does not count towards the cap" "$(as_app h_top_admin '' "$(create_sql worldrisk 'Sub Three' sub-three)")" "true"
+
+for status in suspended archived; do
+  set_org worldrisk "status = '$status'"
+  is "$status top: parent Admin has no role in the sub-account" "$(role_of h_top_admin sub-one)" "none"
+  is "$status top: a sub-account member has no role there" "$(role_of h_sub_user sub-one)" "none"
+  is "$status top: no inherited Admins are returned" "$(as_app h_sub_user sub-one "$admins_sql")" "-"
+  refused "$status top: creating a sub-account is refused" "not allowed" as_app h_top_admin '' "$(create_sql worldrisk 'Sub Four' sub-four)"
+  is "$status top: the developer has no role in it" "$(role_of h_dev worldrisk)" "none"
+  is "$status top: the developer has no role in its sub-account" "$(role_of h_dev sub-one)" "none"
+done
+set_org worldrisk "status = 'active'"
+
+set_org sub-one "status = 'suspended'"
+is "suspended sub-account: its own Admin has no role" "$(role_of h_sub_admin sub-one)" "none"
+is "suspended sub-account: the parent Admin has no role in it" "$(role_of h_top_admin sub-one)" "none"
+is "suspended sub-account: the top stays open" "$(role_of h_top_admin worldrisk)" "admin"
+is "suspended sub-account: the developer has no role in it" "$(role_of h_dev sub-one)" "none"
+set_org sub-one "status = 'active'"
+is "reactivated: the sub-account is usable again" "$(role_of h_sub_admin sub-one)" "admin"
+is "usable account: the developer is admin" "$(role_of h_dev sub-one)" "admin"
+
+STEP="down with sub-accounts"
+echo "== the down refuses while a sub-account exists"
+refused "down refused: sub-accounts exist" "Delete them by hand first" as_owner "${ROLES[@]}" -f "$DOWN"
+expect "the refusal changed nothing" "SELECT count(*) FROM app_orgs WHERE parent_id IS NOT NULL" "3"
+
+STEP="delete by hand and down"
+as_postgres <<'SQL'
+DELETE FROM app_memberships WHERE org_id IN (SELECT id FROM app_orgs WHERE parent_id IS NOT NULL);
+DELETE FROM app_orgs WHERE parent_id IS NOT NULL;
+SQL
+apply "$DOWN"
+pass "down applied after the sub-accounts were deleted by hand"
+is "down: privileges restored again" "$(val "$SNAPSHOT")" "$BEFORE"
+expect "down: the two accounts are still there" "SELECT string_agg(slug, ',' ORDER BY slug) FROM app_orgs" "adars,worldrisk"
+
+echo
+echo "portal_test is now on the OLD shape (014). Run: sudo bash db/test/rebuild_portal_test.sh.example"
+STEP="assertion count"
+[[ $((PASS+FAIL)) -eq $TOTAL ]] || die "$((PASS+FAIL)) assertions ran, $TOTAL expected"
+COMPLETE=1
+echo "migration_015_test: $((PASS+FAIL)) assertions run, $PASS passed, $FAIL FAILED"
+[[ $FAIL -eq 0 ]]

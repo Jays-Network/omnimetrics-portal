@@ -1,0 +1,123 @@
+-- 015_account_hierarchy.down.sql.example
+-- Rollback of 015. RUN AS: portal_owner, in omnimetrics_portal. Roll back any app release that uses the hierarchy FIRST
+-- (stage 5e and later). Roll back BEFORE 014's and 010's rollbacks.
+--   psql -v ON_ERROR_STOP=1 -U portal_owner -d omnimetrics_portal -h localhost -f db/migrations/015_account_hierarchy.down.sql.example
+--   Optional: -v app_role=<role> -v platform_role=<role>   (the names 015 was given; defaults portal_app, portal_platform)
+--
+-- REFUSES while any sub-account exists. Nothing here deletes an account: delete them by hand first (no app role can; it is
+-- a manual job as postgres, together with their memberships and content).
+--
+-- !! HONEST LIMITS: it cannot restore
+--   * any sub_account_cap the developer changed (the column is dropped; a re-apply gives every account 25 again);
+--   * anything removed by hand to get past the refusal above (only the vzdump does);
+--   * it leaves audit rows that name sub-accounts or cap changes in place (the audit log is append-only).
+--
+-- CHECK AFTER: SELECT has_table_privilege('portal_platform','app_orgs','UPDATE');                      -- t
+--              SELECT count(*) FROM information_schema.columns WHERE table_name = 'app_orgs';          -- 5
+
+\if :{?app_role}
+\else
+    \set app_role portal_app
+\endif
+\if :{?platform_role}
+\else
+    \set platform_role portal_platform
+\endif
+
+BEGIN;
+
+SELECT set_config('app.migr_role', :'app_role', true),
+       set_config('app.migr_platform_role', :'platform_role', true);
+
+DO $$
+DECLARE
+    snap text;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app_orgs'::regclass AND attname = 'tier' AND NOT attisdropped) THEN
+        RAISE EXCEPTION '015 down: 015 is not applied (app_orgs has no tier). Nothing was changed.';
+    END IF;
+    LOCK TABLE app_orgs IN ACCESS EXCLUSIVE MODE; -- no sub-account can appear after the check
+    IF EXISTS (SELECT 1 FROM app_orgs WHERE parent_id IS NOT NULL) THEN
+        RAISE EXCEPTION '015 down: sub-accounts exist (%). Delete them by hand first. Nothing was changed.',
+            (SELECT string_agg(slug, ', ' ORDER BY slug) FROM app_orgs WHERE parent_id IS NOT NULL);
+    END IF;
+
+    -- everything outside app_orgs must come out as it went in
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity
+               || '|acl=' || CASE WHEN c.relname = 'app_orgs' THEN '-' ELSE coalesce(c.relacl::text, '') END AS x
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND c.relname <> 'app_orgs'
+           AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    PERFORM set_config('app.migr015_acl', snap, true);
+END $$;
+
+DROP FUNCTION app_parent_admins();
+DROP FUNCTION app_create_sub_account(uuid, text, text);
+DROP FUNCTION app_effective_role(uuid, uuid);
+
+-- the platform role: back to 010's table-wide UPDATE
+REVOKE UPDATE (name, status, sub_account_cap) ON app_orgs FROM :"platform_role";
+GRANT UPDATE ON app_orgs TO :"platform_role";
+
+ALTER TABLE app_orgs DROP CONSTRAINT app_orgs_parent_fk;
+ALTER TABLE app_orgs
+    DROP CONSTRAINT app_orgs_id_tier_key,
+    DROP CONSTRAINT app_orgs_sub_account_cap_range,
+    DROP CONSTRAINT app_orgs_parent_is_top,
+    DROP CONSTRAINT app_orgs_parent_pair,
+    DROP CONSTRAINT app_orgs_not_own_parent,
+    DROP CONSTRAINT app_orgs_tier_parent,
+    DROP CONSTRAINT app_orgs_tier_value;
+DROP INDEX idx_app_orgs_parent_id;
+ALTER TABLE app_orgs
+    DROP COLUMN sub_account_cap,
+    DROP COLUMN parent_tier,
+    DROP COLUMN parent_id,
+    DROP COLUMN tier;
+
+DO $$
+DECLARE
+    ra text := current_setting('app.migr_role');
+    rp text := current_setting('app.migr_platform_role');
+    snap text;
+BEGIN
+    -- app_orgs as 010 left it: platform SELECT, INSERT, UPDATE (table-wide); app SELECT only; no column privilege
+    IF NOT (has_table_privilege(rp, 'app_orgs', 'SELECT') AND has_table_privilege(rp, 'app_orgs', 'INSERT')
+            AND has_table_privilege(rp, 'app_orgs', 'UPDATE')) OR has_table_privilege(rp, 'app_orgs', 'DELETE') THEN
+        RAISE EXCEPTION '015 down: % does not hold exactly SELECT, INSERT, UPDATE on app_orgs', rp;
+    END IF;
+    IF NOT has_table_privilege(ra, 'app_orgs', 'SELECT') OR has_table_privilege(ra, 'app_orgs', 'INSERT,UPDATE,DELETE') THEN
+        RAISE EXCEPTION '015 down: % does not hold exactly SELECT on app_orgs', ra;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'app_orgs'::regclass AND attacl IS NOT NULL AND NOT attisdropped) THEN
+        RAISE EXCEPTION '015 down: a column privilege is left on app_orgs';
+    END IF;
+
+    SELECT coalesce(string_agg(x, E'\n' ORDER BY x), '') INTO snap FROM (
+        SELECT c.relname || '|rls=' || c.relrowsecurity || '|force=' || c.relforcerowsecurity
+               || '|acl=' || CASE WHEN c.relname = 'app_orgs' THEN '-' ELSE coalesce(c.relacl::text, '') END AS x
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'app\_%' ESCAPE '\'
+        UNION ALL
+        SELECT c.relname || '.' || a.attname || '|colacl=' || a.attacl::text
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname LIKE 'app\_%' ESCAPE '\' AND c.relname <> 'app_orgs'
+           AND a.attacl IS NOT NULL AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'policies=' || count(*) FROM pg_policy
+    ) s;
+    IF snap IS DISTINCT FROM current_setting('app.migr015_acl') THEN
+        RAISE EXCEPTION '015 down: row security or a privilege outside app_orgs changed (it must not)';
+    END IF;
+    RAISE NOTICE '015 down: hierarchy removed; % holds the table-wide UPDATE on app_orgs again', rp;
+END $$;
+
+COMMIT;
