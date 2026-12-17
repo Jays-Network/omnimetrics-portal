@@ -165,3 +165,33 @@ describe('grant APIs', () => {
     expect(await datasetsRepo.list(editor)).toMatchObject({ ok: false, code: 'not_found' })
   })
 })
+
+describe('promotion deletes grants (Y3)', () => {
+  const setRole = (role: 'admin' | 'user') => users.update(admin, by(admin), w.aReader.id, { role })
+
+  it('grant, promote: the rows are gone and audited; demoted again, the person sees nothing', async () => {
+    await setNode(open, row(w.aReader.id, 'edit'), row(w.aEditor.id, 'view'))
+    await setNode(closed, row(w.aReader.id, 'view'))
+    await grants.setAccount(admin, by(admin), { grants: [row(w.aReader.id, 'view')] })
+    await content.apply(admin, { op: 'delete', id: closed }) // a grant on a deleted item goes too
+    const before = (await audits()).length
+    expect(await setRole('admin')).toMatchObject({ ok: true })
+    expect(await stored(w.aReader.id)).toEqual([])
+    expect(await stored(w.aEditor.id)).toEqual([{ node_id: open, access: 'view' }]) // nobody else is touched
+    const removed = (await audits()).slice(before)
+    expect(removed).toHaveLength(3)
+    expect(removed.map((r) => r.detail)).toEqual(expect.arrayContaining([
+      { nodeId: open, userId: w.aReader.id, from: 'edit', to: null },
+      { nodeId: closed, userId: w.aReader.id, from: 'view', to: null },
+      { nodeId: null, userId: w.aReader.id, from: 'view', to: null },
+    ]))
+    expect(await setRole('user')).toMatchObject({ ok: true })
+    expect(await ids(await w.ctx(w.aReader))).toEqual([])
+  })
+
+  it('promoting a person with no grants writes no grant audit row', async () => {
+    const before = (await audits()).length
+    expect(await setRole('admin')).toMatchObject({ ok: true })
+    expect(await audits()).toHaveLength(before)
+  })
+})

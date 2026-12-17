@@ -6,6 +6,8 @@ import { reservedHost } from '@/lib/integrations/target-guard'
 import { CREDENTIALS_REQUIRED, CREDENTIALS_REQUIRED_ON_MOVE, HOST_LISTED, HOST_NOT_ALLOWED, HOST_RESERVED, INTEGRATION_NAME_TAKEN, MANAGED_NO_DELETE, MANAGED_NO_EDIT, hostInUse, portOutOfRange, testsLimited } from '@/lib/admin/integration-messages'
 import { PartialSettingsSchema, SETTING_KEYS, resolveSettings, type PartialSettings, type Resolved, type Scope, type SettingKey } from '@/lib/settings/model'
 import { mockGrants } from './grants'
+import { writeMockChanges } from './access'
+import { revokeAll } from '../grant-logic'
 import { LOCAL_ROW, FOLDERS, clock, db, nextId, type MMember } from './admin-store'
 
 // MOCK implementation of the M4 admin surface. Every function takes the verified OrgAccess first and checks
@@ -239,10 +241,13 @@ export const users = {
     if (leaves && !db().members.some((x) => x !== m && x.orgId === c.org.id && x.role === 'admin' && x.active)) return invalid(LAST_ADMIN)
     const known = FOLDERS[c.org.slug] ?? []
     if (patch.trackingFolders?.some((f) => !known.includes(f))) return invalid('Unknown tracking folder.')
+    const promoted = patch.role === 'admin' && m.role !== 'admin'
     if (patch.role) { m.role = patch.role; if (patch.role === 'admin') m.folders = null; else if (m.folders === null) m.folders = [] }
     if (patch.active !== undefined) m.active = patch.active
     if (patch.trackingFolders && m.role !== 'admin') m.folders = [...new Set(patch.trackingFolders)]
     audit(c, actor, 'user.update', 'user', userId, { ...(patch.role ? { role: patch.role } : {}), ...(patch.active !== undefined ? { active: patch.active } : {}), ...(patch.trackingFolders ? { trackingFolders: patch.trackingFolders } : {}) })
+    // As pg (Y3): promotion deletes the person's grants, one audit row each.
+    if (promoted) writeMockChanges(c, actor, revokeAll(userId, mockGrants(c)))
     return { ok: true, member: memberRow(m) }
   },
   /** Director only: one person across every organisation. */

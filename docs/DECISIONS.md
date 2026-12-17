@@ -228,7 +228,7 @@ All open questions answered "as recommended" in docs/PLAN_ACCOUNTS.md.
 ## M5 stage 5c decisions (2026-12-10; made in the stage brief; Jay may veto; no tracking number changes)
 - **Y1.** New grants are to one member (user id in the API, username on screen), kind "user" only. No role or group grants. The row "<Account> admins: everything" is derived, display only.
 - **Y2.** A User holding an edit grant may READ the access list of their node (read-only, no member picker). Others see only their own level. Account-wide and per-person lists are Admin-only.
-- **Y3.** Admins never get stored grant rows. Storing a grant for an Admin member is refused with a plain message; their access page says "Admin: everything". (Rows a person held before being promoted are hidden and left in the table; they apply again if demoted.)
+- **Y3.** Admins never get stored grant rows. Storing a grant for an Admin member is refused with a plain message; their access page says "Admin: everything". (Rows a person held before being promoted are deleted on promotion, audited: one grant.change row each. A later demotion starts from no access.)
 - **Y4.** A suspended member may hold grants (they apply again on reactivation). A target who is not a member of this account is refused with the same text whether or not that login exists elsewhere.
 - **Y5.** A soft-deleted node cannot be granted on (not_found). Saving a person's access keeps their grants on deleted nodes, so a restore returns the same access.
 

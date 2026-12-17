@@ -190,6 +190,10 @@ export function wantedFromRows(shown: readonly GrantRow[], sent: readonly GrantR
   return { ok: true, wanted: direct.map((r) => ({ userId: idOf.get(r.principal)!, access: r.access })) }
 }
 
+/** Every grant row this person holds in the account, as removals (promotion to Admin, Y3). */
+export const revokeAll = (userId: string, grants: readonly StoredGrant[]): Change[] =>
+  grants.filter((g) => g.userId === userId).map((g) => ({ nodeId: g.nodeId, userId, from: g.access, to: null }))
+
 /** The audit row of one change: node, person, old and new level. Nothing else. */
 export const grantAudit = (c: Change) => ({
   action: 'grant.change',

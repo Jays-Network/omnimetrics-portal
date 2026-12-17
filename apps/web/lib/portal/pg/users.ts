@@ -4,8 +4,10 @@ import { BCRYPT_COST, LAST_ADMIN, NAME_UNAVAILABLE, OWN_MEMBERSHIP, newOneTimePa
 import { AddUserSchema, LinkUserSchema, type MemberRow, type Result } from '@/lib/admin/types'
 import { writeAudit } from '@/lib/audit'
 import { invalidateUserCache } from '@/lib/auth'
+import { revokeAll } from '../grant-logic'
 import type { Actor } from '../mock/admin' // type only
 import { withOrg, withPlatform, withUser, type Tx } from './context'
+import { readGrants, writeChanges } from './grant-store'
 import { assertOrgCtx, type OrgCtx } from './org'
 import { isUuid } from './tx'
 
@@ -143,6 +145,10 @@ export async function update(ctx: OrgCtx, actor: Actor, userId: string, patch: {
        WHERE org_id = ${ctx.org.id} AND user_id = ${userId}`
     const detail = { ...(role !== undefined ? { role } : {}), ...(active !== undefined ? { active } : {}) }
     await writeAudit({ ctx, action: 'user.update', targetType: 'user', targetId: userId, detail, ip: actor.ip }, tx)
+    // An Admin holds no grant rows (Y3): promotion deletes them, so a later demotion starts from no access.
+    if (role === 'admin' && target.role !== 'admin') {
+      await writeChanges(tx, ctx, revokeAll(userId, await readGrants(tx, ctx)), actor.ip)
+    }
     const [member] = await members(tx, ctx, userId)
     return { ok: true as const, member: member! }
   })

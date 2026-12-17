@@ -159,6 +159,33 @@ describe('mock access API', () => {
   })
 })
 
+describe('promotion deletes grants (Y3)', () => {
+  const changes = () => db().audit.filter((a) => a.action === 'grant.change').map((a) => JSON.parse(a.detail))
+  const setRole = (role: 'admin' | 'user') => mockPortal.users.update(admin, actor, MOCK_YOU, { role })
+
+  it('grant, promote: the grants are gone and audited; demoted again, the person sees nothing', async () => {
+    const domestic = await idOf('Domestic')
+    await mockPortal.users.update(admin, actor, 'u-sam', { role: 'admin' }) // a second Admin, so "you" can be demoted
+    await give('Domestic', 'edit')
+    await mockPortal.access.setAccount(admin, actor, { grants: [{ userId: MOCK_YOU, access: 'view' }] })
+    const before = changes().length
+    expect(await setRole('admin')).toMatchObject({ ok: true })
+    const removed = changes().slice(before)
+    expect(removed).toHaveLength(2)
+    expect(removed).toEqual(expect.arrayContaining([
+      { nodeId: domestic, userId: MOCK_YOU, from: 'edit', to: null },
+      { nodeId: null, userId: MOCK_YOU, from: 'view', to: null },
+    ]))
+    expect(await setRole('user')).toMatchObject({ ok: true, member: { grantsSummary: 'No grants yet' } })
+    expect(await tree(you)).toEqual([])
+    expect(await mockPortal.access.person(admin, MOCK_YOU)).toMatchObject({ ok: true, view: { account: null, grants: [] } })
+  })
+  it('promoting a person with no grants writes no grant audit row', async () => {
+    expect(await setRole('admin')).toMatchObject({ ok: true })
+    expect(changes()).toEqual([])
+  })
+})
+
 describe('access routes', () => {
   const req = (body?: unknown, ct = 'application/json') =>
     new NextRequest('http://localhost/x', body === undefined ? {} : { method: 'PUT', headers: { 'content-type': ct }, body: JSON.stringify(body) })
